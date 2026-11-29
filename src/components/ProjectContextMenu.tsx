@@ -24,6 +24,7 @@ export interface ProjectMenuAnchor {
   y: number;
   trigger: HTMLElement;
   folderPath?: string;
+  fromPinned?: boolean;
 }
 
 export default function ProjectContextMenu({
@@ -39,6 +40,7 @@ export default function ProjectContextMenu({
   onLaunch,
   onOpenFolder,
   onCopyPath,
+  onShowInProjects,
 }: {
   project: Project;
   settings: Settings;
@@ -52,6 +54,7 @@ export default function ProjectContextMenu({
   onLaunch: (tool: string) => void;
   onOpenFolder?: () => void;
   onCopyPath?: () => void;
+  onShowInProjects?: () => void;
 }) {
   const nestedFolder = Boolean(anchor.folderPath);
   const targetName = nestedFolder
@@ -199,6 +202,12 @@ export default function ProjectContextMenu({
             Project: {projectName(project)}
           </div>
         </>
+      )}
+      {onShowInProjects && (
+        <button role="menuitem" onClick={() => action(onShowInProjects)}>
+          <FolderOpen size={14} />
+          Show in projects
+        </button>
       )}
       <button role="menuitem" onClick={() => action(onRename)}>
         <Pencil size={14} />

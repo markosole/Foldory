@@ -10,8 +10,8 @@ import type {
 } from "../src/types";
 
 // Real UI/layout, isolated data and intercepted IPC: no user projects or AI services are accessed.
-async function openFixture(page: Page) {
-  await page.addInitScript(() => {
+async function openFixture(page: Page, seedSidebar = false) {
+  await page.addInitScript((seedSidebar) => {
     const project = {
       id: "p0",
       sourceId: "source",
@@ -44,6 +44,8 @@ async function openFixture(page: Page) {
           id: `p${i + 1}`,
           name: `Project ${i + 1}`,
           path: `D:\\Projects\\Project ${i + 1}`,
+          pinned: seedSidebar && i >= 60,
+          lastOpened: seedSidebar && i < 60 ? i + 1 : 0,
         })),
       ],
       templates: [
@@ -653,17 +655,25 @@ async function openFixture(page: Page) {
         },
       },
     });
-  });
+  }, seedSidebar);
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "Your projects." }),
   ).toBeVisible();
+  if (!seedSidebar) await openAllProjects(page);
 }
+
+async function openAllProjects(page: Page) {
+  if (!(await page.locator("#all-projects-list").isVisible()))
+    await page
+      .getByRole("button", { name: "All projects", exact: true })
+      .click();
+}
+
 const sidebarProject = (page: Page) =>
   page
-    .getByRole("complementary", { name: "Project library" })
-    .getByRole("button", { name: "Fixture Project", exact: true })
-    .last();
+    .locator("#all-projects-list")
+    .getByRole("button", { name: "Fixture Project", exact: true });
 
 test("file preferences save preview layout, fonts, editor defaults and session choices", async ({
   page,
@@ -787,6 +797,7 @@ test("file preferences save preview layout, fonts, editor defaults and session c
     page.getByText("Settings saved.", { exact: true }),
   ).toBeVisible();
   await page.reload();
+  await openAllProjects(page);
   await sidebarProject(page).click();
   await expect(
     page.getByRole("button", { name: "Overview", exact: true }),
@@ -1073,6 +1084,7 @@ test("file tabs restore folders, active file and positions across views, project
   ).toBeVisible();
 
   await page.reload();
+  await openAllProjects(page);
   await sidebarProject(page).click();
   await expect(page.getByRole("tab")).toHaveCount(3);
   await expect.poll(() => preview.evaluate((node) => node.scrollTop)).toBe(900);
@@ -1107,6 +1119,7 @@ test("file tabs restore folders, active file and positions across views, project
     page.getByText("Your project, within reach", { exact: true }),
   ).toBeVisible();
   await page.reload();
+  await openAllProjects(page);
   await sidebarProject(page).click();
   await expect(page.getByRole("tab")).toHaveCount(0);
 });
@@ -1236,6 +1249,7 @@ test("many file tabs scroll and the assistant divider reaches both 150px limits"
   await divider.press("Home");
   await divider.press("ArrowLeft");
   await page.reload();
+  await openAllProjects(page);
   await sidebarProject(page).click();
   await expect
     .poll(async () => (await assistant.boundingBox())!.width)
@@ -1901,7 +1915,8 @@ for (const viewport of [
       documentHeight: document.documentElement.scrollHeight,
       documentWidth: document.documentElement.scrollWidth,
       dashboardScroll: document.querySelector(".dashboard")!.scrollTop,
-      sidebarScroll: document.querySelector(".sidebar-scroll")!.scrollTop,
+      sidebarScroll: document.querySelector(".sidebar-projects-scroll")!
+        .scrollTop,
       listWidth: document.querySelector(".project-table")!.scrollWidth,
       listClientWidth: document.querySelector(".project-table")!.clientWidth,
     }));
@@ -2295,6 +2310,7 @@ test("supported launchers detect variants, persist switches, and precede custom 
     sessionStorage.setItem("fixture-settings", JSON.stringify(settings));
   });
   await page.reload();
+  await openAllProjects(page);
   await sidebarProject(page).click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Actions for Fixture Project" });
   await expect(menu.getByRole("menuitem")).toHaveText([
@@ -2941,6 +2957,7 @@ for (const viewport of [
       .getByRole("button", { name: "Use full width", exact: true })
       .click();
     await page.reload();
+    await openAllProjects(page);
     await sidebarProject(page).click();
     await page.getByRole("button", { name: "Assistant", exact: true }).click();
     await expect(
@@ -3127,6 +3144,7 @@ test("restores provider and model independently in the three AI modes", async ({
   await page.getByRole("button", { name: "Close", exact: true }).click();
 
   await page.reload();
+  await openAllProjects(page);
   await globalAssistant.click();
   await expect(picker).toHaveAttribute(
     "value",
@@ -3273,6 +3291,7 @@ test("history stays chronological when opening an older chat and preserves selec
   expect(after[0].updatedAt).toBeGreaterThan(before[1].updatedAt);
   expect(after[0].active).toBe(true);
   await page.reload();
+  await openAllProjects(page);
   await sidebarProject(page).click();
   await page.getByRole("button", { name: "Assistant", exact: true }).click();
   await expect(
@@ -3406,6 +3425,7 @@ for (const viewport of [
       )?.archived,
     ).toBe(true);
     await page.reload();
+    await openAllProjects(page);
     await sidebarProject(page).click();
     await page.getByRole("button", { name: "Assistant", exact: true }).click();
     const showProject = history.getByRole("button", {
@@ -3632,7 +3652,7 @@ for (const viewport of [
     await panel.evaluate((e) => (e.scrollTop = e.scrollHeight));
     await page.mouse.wheel(0, 1000);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
-    const sidebar = page.locator(".sidebar-scroll");
+    const sidebar = page.locator(".sidebar-scroll:visible");
     await sidebar.hover();
     await page.mouse.wheel(0, 1000);
     await expect
@@ -3645,102 +3665,103 @@ for (const viewport of [
   });
 }
 
-test("fixed shortcut previews open full panels and reveal All projects rows", async ({
+test("Pinned scrolls in full and reveals a library row only through its context menu", async ({
   page,
-}) => {
-  await page.setViewportSize({ width: 960, height: 940 });
-  await openFixture(page);
-  const shortcuts = page.locator(".sidebar-shortcuts");
-  const allProjectsScroll = page.locator(".sidebar-projects-scroll");
-  const allProjectsFrame = page.locator(".sidebar-projects-frame");
-  for (const name of ["Pinned", "Recently opened"]) {
-    const section = page.getByRole("button", { name: new RegExp(`^${name}`) });
-    if ((await section.getAttribute("aria-expanded")) === "false")
-      await section.click();
-  }
-  expect(
-    await page
-      .locator("#pinned-projects-list")
-      .evaluate((element) => element.closest(".sidebar-shortcuts") !== null),
-  ).toBe(true);
-  expect(
-    await page
-      .locator("#recent-projects-list")
-      .evaluate((element) => element.closest(".sidebar-shortcuts") !== null),
-  ).toBe(true);
-  for (let id = 74; id <= 80; id += 1) {
-    const project = page.locator(
-      `#all-projects-list .sidebar-project[data-project-id="p${id}"]`,
-    );
-    await project.scrollIntoViewIfNeeded();
-    await project.click({ button: "right" });
-    await page
-      .getByRole("menu", { name: `Actions for Project ${id}` })
-      .getByRole("menuitem", { name: "Pin project" })
-      .click();
-  }
-  for (let id = 74; id <= 78; id += 1)
-    await page
-      .locator(`#all-projects-list .sidebar-project[data-project-id="p${id}"]`)
-      .click();
-  await expect(
-    page.locator("#pinned-projects-list .sidebar-project"),
-  ).toHaveCount(4);
-  await expect(
-    page.locator("#recent-projects-list .sidebar-project"),
-  ).toHaveCount(4);
-  expect(
-    await shortcuts.evaluate(
-      (element) => element.scrollHeight <= element.clientHeight,
-    ),
-  ).toBe(true);
+}, testInfo) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await openFixture(page, true);
 
-  const libraryProject = page.locator(
-    '#all-projects-list .sidebar-project[data-project-id="p80"]',
-  );
-
-  await allProjectsScroll.evaluate((element) => (element.scrollTop = 0));
-  await expect(allProjectsFrame).toHaveClass(/can-scroll-down/);
-  await expect(allProjectsFrame).not.toHaveClass(/can-scroll-up/);
-  await page
-    .getByRole("button", { name: "View all 7 pinned projects" })
-    .click();
-  const pinnedPanel = page.getByRole("dialog", {
-    name: "All pinned projects",
+  const pinnedList = page.locator("#pinned-projects-list");
+  const pinned = pinnedList.getByRole("button", {
+    name: "Project 99",
+    exact: true,
   });
-  await page.screenshot({ path: ".qa/sidebar-shortcut-panel.png" });
-  const pinned = pinnedPanel.getByRole("button", { name: "Project 80" });
+  const allProjects = page.locator("#all-projects-list");
+  await expect(pinnedList.getByRole("button")).toHaveCount(40);
+  await expect(
+    page.getByRole("button", { name: /View all.*pinned/i }),
+  ).toHaveCount(0);
+  await expect(allProjects).toBeHidden();
+  await expect(pinned).not.toBeInViewport();
+  await pinned.scrollIntoViewIfNeeded();
+  await expect(pinned).toBeInViewport();
   await pinned.click();
-  await expect(pinned).toBeFocused();
-  await expect
-    .poll(() => allProjectsScroll.evaluate((element) => element.scrollTop))
-    .toBeGreaterThan(0);
-  await expect(allProjectsFrame).toHaveClass(/can-scroll-up/);
-  await pinnedPanel
-    .getByRole("button", { name: "Close project shortcuts" })
-    .click();
-  await expect(libraryProject).toBeInViewport();
+  await expect(pinned).toHaveClass(/\bactive\b/);
+  await expect(allProjects).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Files", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("pinned.png") });
 
-  await allProjectsScroll.evaluate((element) => (element.scrollTop = 0));
-  await page
-    .getByRole("button", { name: "View all 5 recently opened projects" })
-    .click();
-  const recentPanel = page.getByRole("dialog", {
-    name: "All recently opened projects",
-  });
-  const recent = recentPanel.getByRole("button", { name: "Project 80" });
-  await recent.click();
-  await expect(recent).toBeFocused();
-  await expect
-    .poll(() => allProjectsScroll.evaluate((element) => element.scrollTop))
-    .toBeGreaterThan(0);
-  await recentPanel
-    .getByRole("button", { name: "Close project shortcuts" })
-    .click();
+  await pinned.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Show in projects" }).click();
+  const libraryProject = allProjects.locator('[data-project-id="p99"]');
   await expect(libraryProject).toBeInViewport();
-  await page.screenshot({ path: ".qa/sidebar-independent-scroll.png" });
+  await expect(libraryProject).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "Source view", exact: true }),
+  ).toBeVisible();
+  await libraryProject.click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: "Show in projects" }),
+  ).toHaveCount(0);
 });
 
+test("Recently opened stays behind its rail icon and shows the latest 50 projects", async ({
+  page,
+}, testInfo) => {
+  await openFixture(page, true);
+  const recent = page.locator("#recent-projects-list");
+  await expect(recent).toBeHidden();
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await page
+    .getByRole("button", { name: "Recently opened", exact: true })
+    .click();
+
+  const projects = recent.getByRole("button");
+  await expect(projects).toHaveText(
+    Array.from({ length: 50 }, (_, index) => `Project ${60 - index}`),
+  );
+  await projects.first().click({ button: "right" });
+  const recentMenu = page.getByRole("menu", { name: "Actions for Project 60" });
+  await expect(recentMenu).toBeVisible();
+  await expect(
+    recentMenu.getByRole("menuitem", { name: "Show in projects" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await projects.last().click();
+  await expect(projects.first()).toHaveText("Project 11");
+  await expect(projects).toHaveCount(50);
+  await expect(page.locator("#all-projects-list")).toBeHidden();
+  await projects.first().scrollIntoViewIfNeeded();
+  await expect(
+    page.getByRole("button", { name: "Files", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("recent.png") });
+
+  const filter = page.getByRole("textbox", { name: "Filter projects" });
+  await filter.fill("Project");
+  await expect(recent).toBeHidden();
+  await expect(
+    page.getByText("Projects & folders", { exact: true }),
+  ).toBeInViewport();
+  await filter.fill("Project 99");
+  await expect(
+    page
+      .locator("#pinned-projects-list")
+      .getByRole("button", { name: "Project 99" }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("list", { name: "Matching projects and folders" })
+      .getByRole("button", { name: /Project 99/ }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Clear project filter" }).click();
+  await expect(recent).toBeVisible();
+  await page.getByRole("button", { name: "Projects dashboard" }).click();
+  await expect(recent).toBeHidden();
+});
 test("AI connection presets stay compact and persist independent settings, credentials and preferred models", async ({
   page,
 }) => {
@@ -3934,6 +3955,7 @@ test("two-step AI picker isolates large provider catalogs and Cursor settings ex
     JSON.stringify(["cursor", "cursor-239"]),
   );
   await page.reload();
+  await openAllProjects(page);
   await page
     .getByRole("button", { name: "Global Assistant", exact: true })
     .click();

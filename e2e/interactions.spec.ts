@@ -124,6 +124,7 @@ async function openFiles(page: Page) {
     });
   });
   await page.goto("/");
+  await page.getByRole("button", { name: "All projects", exact: true }).click();
   await page
     .getByRole("complementary", { name: "Project library" })
     .getByRole("button", { name: "Sample", exact: true })
@@ -395,6 +396,7 @@ test("panel dividers drag and clamp to 100–420px, support keyboard resizing, a
   await expect(
     page.getByRole("separator", { name: "Resize project library" }),
   ).toHaveAttribute("aria-valuenow", "420");
+  await page.getByRole("button", { name: "All projects", exact: true }).click();
   await page
     .getByRole("complementary", { name: "Project library" })
     .getByRole("button", { name: "Sample", exact: true })

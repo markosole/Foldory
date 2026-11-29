@@ -73,6 +73,45 @@ const IntegrationWorkspace = lazy(
 );
 type View =
   "dashboard" | "project" | "settings" | "search" | "assistant" | "integration";
+type SidebarPanel = "home" | "all" | "recent";
+
+function RecentProjectsGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 5.5h5l2 2.5h11v11H3z" />
+      <path d="M10 12l-2 2 2 2m-2-2h6.5a2 2 0 0 0 0-4H13" />
+    </svg>
+  );
+}
+
+function AllProjectsGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M6 5h4.8l1.8 2.2H21V16h-3.5" />
+      <path d="M3 8h4.8l1.8 2.2h7.9V19H3z" />
+    </svg>
+  );
+}
 const empty: Bootstrap = {
   sources: [],
   projects: [],
@@ -99,6 +138,7 @@ export default function App() {
   const [view, setView] = useState<View>("dashboard");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const searchingSidebar = Boolean(filter.trim());
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [create, setCreate] = useState(false);
@@ -118,21 +158,11 @@ export default function App() {
     directory?: boolean;
   }>();
   const [collapsed, setCollapsed] = useState(false);
-  const [allProjectsFolded, setAllProjectsFolded] = useStoredBoolean(
-    "foldory.all-projects-folded",
-  );
   const [workspacesFolded, setWorkspacesFolded] = useStoredBoolean(
     "foldory.workspaces-folded",
   );
-  const [pinnedFolded, setPinnedFolded] = useStoredBoolean(
-    "foldory.pinned-folded",
-    true,
-  );
-  const [recentFolded, setRecentFolded] = useStoredBoolean(
-    "foldory.recent-folded",
-    true,
-  );
   const [sourceView, setSourceView] = useStoredBoolean("foldory.source-view");
+  const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel>("home");
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [integrationCatalog, setIntegrationCatalog] = useState<
     IntegrationManifest[]
@@ -173,20 +203,38 @@ export default function App() {
   const globalAssistant = useChatScope(null);
   const globalPending = globalAssistant.chats.some((chat) => chat.pending);
   const sidebarSearch = useRef<HTMLInputElement>(null);
-  const sidebarBody = useRef<HTMLDivElement>(null);
   const libraryScroll = useRef<HTMLDivElement>(null);
-  const shortcutPanelTrigger = useRef<HTMLButtonElement>(null);
-  const shortcutPanelElement = useRef<HTMLElement>(null);
-  const [shortcutPanel, setShortcutPanel] = useState<
-    "pinned" | "recent" | null
-  >(null);
-  const [shortcutPreviewLimit, setShortcutPreviewLimit] = useState(3);
+  const [revealedProject, setRevealedProject] = useState<Pick<
+    Project,
+    "id" | "sourceId"
+  > | null>(null);
+  const pendingReveal = useRef<string | null>(null);
   const [libraryScrollEdges, setLibraryScrollEdges] = useState({
     overflow: false,
     scrolled: false,
     atEnd: true,
   });
-  const libraryProjectButtons = useRef(new Map<string, HTMLButtonElement>());
+  const focusRevealedProject = useCallback(
+    (target: HTMLButtonElement | null) => {
+      if (!target) return;
+      const frame = requestAnimationFrame(() => {
+        const scroller = libraryScroll.current;
+        if (!scroller || pendingReveal.current !== target.dataset.projectId)
+          return;
+        pendingReveal.current = null;
+        const row = target.getBoundingClientRect();
+        const top =
+          scroller.scrollTop +
+          row.top -
+          scroller.getBoundingClientRect().top -
+          (scroller.clientHeight - row.height) / 2;
+        scroller.scrollTo({ top: Math.max(0, top) });
+        target.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+    [],
+  );
   const measureLibraryScroll = useCallback(() => {
     const library = libraryScroll.current;
     if (!library) return;
@@ -251,43 +299,6 @@ export default function App() {
       library.removeEventListener("scroll", measureLibraryScroll);
     };
   }, [loading, measureLibraryScroll]);
-  useEffect(() => {
-    const body = sidebarBody.current;
-    if (!body) return;
-    const measure = () => {
-      const height = body.clientHeight;
-      setShortcutPreviewLimit(
-        height >= 700 ? 4 : height >= 520 ? 3 : height >= 390 ? 2 : 1,
-      );
-    };
-    const resize = new ResizeObserver(measure);
-    resize.observe(body);
-    measure();
-    return () => resize.disconnect();
-  }, [loading]);
-  useEffect(() => {
-    if (!shortcutPanel) return;
-    const closeWithKeyboard = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setShortcutPanel(null);
-      requestAnimationFrame(() => shortcutPanelTrigger.current?.focus());
-    };
-    const closeOutside = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (
-        shortcutPanelElement.current?.contains(target) ||
-        shortcutPanelTrigger.current?.contains(target)
-      )
-        return;
-      setShortcutPanel(null);
-    };
-    window.addEventListener("keydown", closeWithKeyboard);
-    window.addEventListener("pointerdown", closeOutside, true);
-    return () => {
-      window.removeEventListener("keydown", closeWithKeyboard);
-      window.removeEventListener("pointerdown", closeOutside, true);
-    };
-  }, [shortcutPanel]);
   useEffect(() => {
     if (!desktop) return;
     const timer = setInterval(() => {
@@ -443,28 +454,21 @@ export default function App() {
   const sidebarProjects = useMemo(
     () =>
       data.projects
-        .filter((project) => !project.hidden && matchesProject(project, filter))
+        .filter((project) => !project.hidden)
         .sort((a, b) => projectName(a).localeCompare(projectName(b))),
-    [data.projects, filter],
+    [data.projects],
   );
-  const pinned = sidebarProjects.filter((project) => project.pinned);
-  const recent = sidebarProjects
-    .filter((project) => project.lastOpened)
-    .sort((a, b) => b.lastOpened - a.lastOpened)
-    .slice(0, 5);
-  const shortcutPreview = (projects: Project[]) => {
-    const preview = projects.slice(0, shortcutPreviewLimit);
-    const active = projects.find((project) => project.id === selectedId);
-    if (
-      active &&
-      preview.length === shortcutPreviewLimit &&
-      !preview.some((project) => project.id === active.id)
-    )
-      preview[preview.length - 1] = active;
-    return preview;
-  };
-  const pinnedPreview = shortcutPreview(pinned);
-  const recentPreview = shortcutPreview(recent);
+  const pinned = sidebarProjects.filter(
+    (project) => project.pinned && matchesProject(project, filter),
+  );
+  const recent = useMemo(
+    () =>
+      sidebarProjects
+        .filter((project) => project.lastOpened > 0)
+        .sort((a, b) => b.lastOpened - a.lastOpened)
+        .slice(0, 50),
+    [sidebarProjects],
+  );
   const selected = data.projects.find((project) => project.id === selectedId);
   const connectedSources = data.sources.filter(
     (source) => source.connected !== false,
@@ -513,8 +517,15 @@ export default function App() {
   function showProjectMenu(
     project: Project,
     event: ReactMouseEvent<HTMLElement>,
-    fromButton = false,
-    folderPath?: string,
+    {
+      fromButton,
+      folderPath,
+      fromPinned,
+    }: {
+      fromButton?: boolean;
+      folderPath?: string;
+      fromPinned?: boolean;
+    } = {},
   ) {
     event.preventDefault();
     event.stopPropagation();
@@ -522,6 +533,7 @@ export default function App() {
     setContextAnchor({
       projectId: project.id,
       folderPath,
+      fromPinned,
       x:
         fromButton || (!event.clientX && !event.clientY)
           ? rect.left
@@ -543,73 +555,65 @@ export default function App() {
     data.projects.find((project) => project.id === contextAnchor.projectId);
   const renderProject = (
     project: Project,
-    location: "shortcut" | "library" = "shortcut",
-  ) => (
-    <button
-      key={project.id}
-      ref={
-        location === "library"
-          ? (element) => {
-              if (element)
-                libraryProjectButtons.current.set(project.id, element);
-              else libraryProjectButtons.current.delete(project.id);
-            }
-          : undefined
-      }
-      data-project-id={location === "library" ? project.id : undefined}
-      title={project.path}
-      className={`sidebar-project ${selectedId === project.id && view === "project" ? "active" : ""}`}
-      onClick={() => void selectProject(project)}
-      onContextMenu={(event) => showProjectMenu(project, event)}
-    >
-      <Folder size={16} style={{ color: project.color }} />
-      <span>{projectName(project)}</span>
-      {!project.available && <Circle size={7} className="offline-dot" />}
-    </button>
-  );
-
-  function revealLibraryProject(project: Project) {
-    setAllProjectsFolded(false);
-    if (sourceView && !libraryProjectButtons.current.has(project.id))
-      setSourceView(false);
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        const scroller = libraryScroll.current;
-        const target = libraryProjectButtons.current.get(project.id);
-        if (!scroller || !target) return;
-        const scrollRect = scroller.getBoundingClientRect();
-        const targetRect = target.getBoundingClientRect();
-        const top =
-          scroller.scrollTop +
-          targetRect.top -
-          scrollRect.top -
-          (scroller.clientHeight - targetRect.height) / 2;
-        scroller.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-      }),
+    location: "pinned" | "recent" | "library",
+  ) => {
+    const isLibraryRow = location === "library";
+    const isRevealed = isLibraryRow && revealedProject?.id === project.id;
+    const isActive = selectedId === project.id && view === "project";
+    return (
+      <button
+        key={project.id}
+        ref={isRevealed ? focusRevealedProject : undefined}
+        data-project-id={isLibraryRow ? project.id : undefined}
+        title={project.path}
+        aria-haspopup="menu"
+        className={`sidebar-project${isActive ? " active" : ""}${isRevealed ? " revealed" : ""}`}
+        onClick={() => {
+          setRevealedProject(null);
+          void selectProject(project);
+        }}
+        onContextMenu={(event) =>
+          showProjectMenu(project, event, { fromPinned: location === "pinned" })
+        }
+        onKeyDown={(event) => {
+          if (
+            event.key !== "ContextMenu" &&
+            !(event.shiftKey && event.key === "F10")
+          )
+            return;
+          event.preventDefault();
+          event.currentTarget.dispatchEvent(
+            new window.MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        }}
+      >
+        <Folder size={16} style={{ color: project.color }} />
+        <span>{projectName(project)}</span>
+        {!project.available && <Circle size={7} className="offline-dot" />}
+      </button>
     );
+  };
+
+  function openSidebarPanel(panel: SidebarPanel) {
+    setCollapsed(false);
+    setRevealedProject(null);
+    setSidebarPanel(panel);
+    if (panel !== "home") setFilter("");
   }
 
-  const renderShortcutProject = (
-    project: Project,
-    reveal = false,
-    keepShortcutPanel = false,
-  ) => (
-    <button
-      key={project.id}
-      title={project.path}
-      className={`sidebar-project ${selectedId === project.id && view === "project" ? "active" : ""}`}
-      onClick={() => {
-        if (reveal && !filter.trim()) revealLibraryProject(project);
-        if (!keepShortcutPanel) setShortcutPanel(null);
-        void selectProject(project);
-      }}
-      onContextMenu={(event) => showProjectMenu(project, event)}
-    >
-      <Folder size={16} style={{ color: project.color }} />
-      <span>{projectName(project)}</span>
-      {!project.available && <Circle size={7} className="offline-dot" />}
-    </button>
-  );
+  function showProjectsHome() {
+    openSidebarPanel("home");
+    void navigate("dashboard");
+  }
+
+  function revealLibraryProject(project: Project) {
+    openSidebarPanel("all");
+    pendingReveal.current = project.id;
+    setRevealedProject({ id: project.id, sourceId: project.sourceId });
+  }
 
   const content = (
     <div
@@ -621,18 +625,36 @@ export default function App() {
           className="brand-mark"
           aria-label="Foldory home"
           title="Foldory"
-          onClick={() => void navigate("dashboard")}
+          onClick={showProjectsHome}
         >
           <img src={projectManagerIcon} alt="" />
         </button>
         <div className="rail-links">
           <button
-            className={`rail-button ${view === "dashboard" || view === "project" || view === "integration" ? "active" : ""}`}
+            className={`rail-button ${sidebarPanel === "home" && (view === "dashboard" || view === "project" || view === "integration") ? "active" : ""}`}
             title="Projects"
             aria-label="Projects dashboard"
-            onClick={() => void navigate("dashboard")}
+            onClick={showProjectsHome}
           >
             <LayoutDashboard size={20} />
+          </button>
+          <button
+            className={`rail-button ${sidebarPanel === "recent" && !searchingSidebar ? "active" : ""}`}
+            title="Recently opened"
+            aria-label="Recently opened"
+            aria-pressed={sidebarPanel === "recent" && !searchingSidebar}
+            onClick={() => openSidebarPanel("recent")}
+          >
+            <RecentProjectsGlyph />
+          </button>
+          <button
+            className={`rail-button ${sidebarPanel === "all" && !searchingSidebar ? "active" : ""}`}
+            title="All projects"
+            aria-label="All projects"
+            aria-pressed={sidebarPanel === "all" && !searchingSidebar}
+            onClick={() => openSidebarPanel("all")}
+          >
+            <AllProjectsGlyph />
           </button>
           <button
             className={`rail-button ${view === "search" ? "active" : ""}`}
@@ -700,7 +722,10 @@ export default function App() {
               aria-label="Filter projects"
               placeholder="Find projects & folders…"
               value={filter}
-              onChange={(event) => setFilter(event.target.value)}
+              onChange={(event) => {
+                setRevealedProject(null);
+                setFilter(event.target.value);
+              }}
             />
             {filter && (
               <button
@@ -721,8 +746,13 @@ export default function App() {
             <Plus size={19} />
           </button>
         </div>
-        <div ref={sidebarBody} className="sidebar-body">
-          <div className="sidebar-shortcuts">
+        <div
+          className={`sidebar-body${searchingSidebar ? " sidebar-search-results" : ""}`}
+        >
+          <div
+            className="sidebar-shortcuts"
+            hidden={!searchingSidebar && sidebarPanel !== "home"}
+          >
             {!!workspaceIntegrations.length && (
               <div className="sidebar-section integration-workspaces-nav">
                 <button
@@ -773,176 +803,65 @@ export default function App() {
                 Integrations unavailable · Retry
               </button>
             )}
-            <div className="sidebar-section">
-              <button
-                className="sidebar-section-title sidebar-section-toggle"
-                aria-expanded={filter.trim() ? true : !pinnedFolded}
-                aria-controls="pinned-projects-list"
-                onClick={() => {
-                  if (!filter.trim()) setPinnedFolded(!pinnedFolded);
-                }}
-              >
+            <div className="sidebar-section sidebar-pinned">
+              <div className="sidebar-section-title">
                 <span>Pinned</span>
-                <span className="sidebar-section-count">
-                  {pinned.length}
-                  {filter.trim() || !pinnedFolded ? (
-                    <ChevronDown size={13} />
-                  ) : (
-                    <ChevronRight size={13} />
-                  )}
-                </span>
-              </button>
+              </div>
               <div
                 id="pinned-projects-list"
-                hidden={!filter.trim() && pinnedFolded}
+                className="sidebar-pinned-list sidebar-scroll"
               >
                 {pinned.length ? (
-                  pinnedPreview.map((project) =>
-                    renderShortcutProject(project, true),
-                  )
+                  pinned.map((project) => renderProject(project, "pinned"))
                 ) : (
                   <p className="sidebar-hint">
-                    {filter.trim()
+                    {searchingSidebar
                       ? "No pinned projects match."
                       : "Keep your favourites close."}
                   </p>
                 )}
-                {pinned.length > pinnedPreview.length && (
-                  <button
-                    type="button"
-                    className="sidebar-shortcut-more"
-                    aria-label={`View all ${pinned.length} pinned projects`}
-                    onClick={(event) => {
-                      shortcutPanelTrigger.current = event.currentTarget;
-                      setShortcutPanel("pinned");
-                    }}
-                  >
-                    <span>View all</span>
-                    <span>
-                      +{pinned.length - pinnedPreview.length}
-                      <ChevronRight size={13} />
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="sidebar-section">
-              <button
-                className="sidebar-section-title sidebar-section-toggle"
-                aria-expanded={!recentFolded}
-                aria-controls="recent-projects-list"
-                onClick={() => setRecentFolded(!recentFolded)}
-              >
-                <span>Recently opened</span>
-                <span className="sidebar-section-count">
-                  {recent.length}
-                  {recentFolded ? (
-                    <ChevronRight size={13} />
-                  ) : (
-                    <ChevronDown size={13} />
-                  )}
-                </span>
-              </button>
-              <div id="recent-projects-list" hidden={recentFolded}>
-                {recent.length ? (
-                  recentPreview.map((project) =>
-                    renderShortcutProject(project, true),
-                  )
-                ) : (
-                  <p className="sidebar-hint">Your recent work appears here.</p>
-                )}
-                {recent.length > recentPreview.length && (
-                  <button
-                    type="button"
-                    className="sidebar-shortcut-more"
-                    aria-label={`View all ${recent.length} recently opened projects`}
-                    onClick={(event) => {
-                      shortcutPanelTrigger.current = event.currentTarget;
-                      setShortcutPanel("recent");
-                    }}
-                  >
-                    <span>View all</span>
-                    <span>
-                      +{recent.length - recentPreview.length}
-                      <ChevronRight size={13} />
-                    </span>
-                  </button>
-                )}
               </div>
             </div>
           </div>
-          {shortcutPanel && (
+          {!searchingSidebar && sidebarPanel === "recent" && (
             <section
-              ref={shortcutPanelElement}
-              className="sidebar-shortcut-panel"
-              role="dialog"
-              aria-label={
-                shortcutPanel === "pinned"
-                  ? "All pinned projects"
-                  : "All recently opened projects"
-              }
+              className="sidebar-library-pane"
+              aria-label="Recently opened projects"
             >
-              <div className="sidebar-shortcut-panel-heading">
-                <div>
-                  <strong>
-                    {shortcutPanel === "pinned"
-                      ? "Pinned projects"
-                      : "Recently opened"}
-                  </strong>
-                  <span>
-                    {(shortcutPanel === "pinned" ? pinned : recent).length}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Close project shortcuts"
-                  onClick={() => {
-                    setShortcutPanel(null);
-                    requestAnimationFrame(() =>
-                      shortcutPanelTrigger.current?.focus(),
-                    );
-                  }}
-                >
-                  <X size={15} />
-                </button>
+              <div className="sidebar-section-title recent-panel-heading">
+                <span>Recently opened</span>
               </div>
-              <div className="sidebar-shortcut-panel-list">
-                {(shortcutPanel === "pinned" ? pinned : recent).map((project) =>
-                  renderShortcutProject(project, true, true),
+              <div
+                id="recent-projects-list"
+                className="sidebar-scroll sidebar-recent-list"
+              >
+                {recent.length ? (
+                  recent.map((project) => renderProject(project, "recent"))
+                ) : (
+                  <p className="sidebar-hint">Your recent work appears here.</p>
                 )}
               </div>
             </section>
           )}
-          <div className="sidebar-library-pane">
-            {!filter.trim() && (
+          <div
+            className="sidebar-library-pane"
+            hidden={!searchingSidebar && sidebarPanel !== "all"}
+          >
+            {!searchingSidebar && (
               <div className="all-projects-heading">
-                <button
-                  className="sidebar-section-title sidebar-section-toggle"
-                  aria-expanded={!allProjectsFolded}
-                  aria-controls="all-projects-list"
-                  onClick={() => setAllProjectsFolded(!allProjectsFolded)}
-                >
+                <div className="sidebar-section-title">
                   <span>All projects</span>
                   <span className="sidebar-section-count">
                     {sidebarProjects.length}
-                    {allProjectsFolded ? (
-                      <ChevronRight size={13} />
-                    ) : (
-                      <ChevronDown size={13} />
-                    )}
                   </span>
-                </button>
+                </div>
                 <button
                   className="icon-button source-view-toggle"
                   aria-label="Source view"
                   aria-pressed={sourceView}
                   aria-controls="all-projects-list"
                   title={`Source view · ${sourceView ? "Show flat list" : "Group projects by source"}`}
-                  onClick={() => {
-                    setSourceView(!sourceView);
-                    setAllProjectsFolded(false);
-                  }}
+                  onClick={() => setSourceView(!sourceView)}
                 >
                   <Info size={14} />
                 </button>
@@ -955,7 +874,7 @@ export default function App() {
                 ref={libraryScroll}
                 className="sidebar-scroll sidebar-projects-scroll"
               >
-                {filter.trim() ? (
+                {searchingSidebar ? (
                   <SidebarFolderSearch
                     query={filter}
                     projects={data.projects}
@@ -966,32 +885,32 @@ export default function App() {
                         (item) => item.id === result.projectId,
                       );
                       if (project)
-                        showProjectMenu(project, event, false, result.path);
+                        showProjectMenu(project, event, {
+                          folderPath: result.path,
+                        });
                     }}
                   />
                 ) : (
                   <div className="sidebar-section library-section">
-                    <div id="all-projects-list" hidden={allProjectsFolded}>
-                      {!allProjectsFolded &&
-                        (sourceView ? (
-                          <SidebarProjectSources
-                            sources={connectedSources}
-                            projects={sidebarProjects}
-                            renderProject={(project) =>
-                              renderProject(project, "library")
-                            }
-                          />
-                        ) : (
-                          sidebarProjects.map((project) =>
-                            renderProject(project, "library"),
-                          )
-                        ))}
+                    <div id="all-projects-list">
+                      {sourceView ? (
+                        <SidebarProjectSources
+                          sources={connectedSources}
+                          projects={sidebarProjects}
+                          revealSourceId={revealedProject?.sourceId}
+                          renderProject={(project) =>
+                            renderProject(project, "library")
+                          }
+                        />
+                      ) : (
+                        sidebarProjects.map((project) =>
+                          renderProject(project, "library"),
+                        )
+                      )}
                       {!sidebarProjects.length &&
                         !(sourceView && connectedSources.length) && (
                           <p className="sidebar-hint">
-                            {filter
-                              ? "No projects match."
-                              : "Add a source to get started."}
+                            Add a source to get started.
                           </p>
                         )}
                     </div>
@@ -1383,7 +1302,9 @@ export default function App() {
                               }
                               title="Project actions"
                               onClick={(event) =>
-                                showProjectMenu(project, event, true)
+                                showProjectMenu(project, event, {
+                                  fromButton: true,
+                                })
                               }
                             >
                               <MoreHorizontal size={18} />
@@ -1490,6 +1411,11 @@ export default function App() {
           }
           onHide={() =>
             void update(contextProject, { hidden: !contextProject.hidden })
+          }
+          onShowInProjects={
+            contextAnchor.fromPinned
+              ? () => revealLibraryProject(contextProject)
+              : undefined
           }
           onLaunch={(tool) =>
             void launch(contextProject, tool, contextAnchor.folderPath || null)

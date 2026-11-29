@@ -170,15 +170,10 @@ test("integration lifecycle, grouped workspace, availability, filtering, refresh
   page,
 }) => {
   await fixture(page);
-  const all = page.getByRole("button", { name: /^All projects/ });
-  await all.click();
-  await expect(all).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("#all-projects-list")).toBeHidden();
-  await page.getByRole("button", { name: /^Pinned/ }).click();
   await expect(
     page
-      .locator(".sidebar-section")
-      .filter({ hasText: "Pinned" })
+      .locator("#pinned-projects-list")
       .getByRole("button", { name: "Library project" }),
   ).toBeVisible();
   await openSettings(page);
@@ -265,9 +260,7 @@ test("integration lifecycle, grouped workspace, availability, filtering, refresh
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.locator(".integration-project-card").first()).toBeEnabled();
   await page.reload();
-  await expect(
-    page.getByRole("button", { name: /^All projects/ }),
-  ).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#all-projects-list")).toBeHidden();
   await expect(
     page.getByRole("button", { name: "Cursor projects", exact: true }),
   ).toBeVisible();

@@ -151,20 +151,23 @@ const sourceGroup = (page: Page, path: string) =>
     .locator(".sidebar-source-group")
     .filter({ has: page.locator(".sidebar-source-path", { hasText: path }) });
 
+const allProjectsButton = (page: Page) =>
+  page.getByRole("button", { name: "All projects", exact: true });
+
 test("Source view is opt-in, groups by source identity and remembers toggles and folds", async ({
   page,
 }) => {
   await fixture(page);
   const toggle = page.getByRole("button", { name: "Source view", exact: true });
-  const all = page.getByRole("button", { name: /^All projects/ });
+  const all = allProjectsButton(page);
   const list = page.locator("#all-projects-list");
+  await all.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".sidebar-section-count")).toContainText("5");
   await expect(list.locator(".sidebar-project")).toHaveCount(5);
   await expect(list.locator(".sidebar-source-group")).toHaveCount(0);
-  await all.click();
   await toggle.focus();
   await page.keyboard.press("Enter");
-  await expect(all).toHaveAttribute("aria-expanded", "true");
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(list.locator(".sidebar-source-group")).toHaveCount(4);
   const local = sourceGroup(page, "H:\\Projects");
@@ -191,34 +194,15 @@ test("Source view is opt-in, groups by source identity and remembers toggles and
   await expect(
     network.getByRole("button", { name: "Remote only" }),
   ).toBeVisible();
-  for (const heading of ["Pinned", "Recently opened"]) {
-    const section = page.locator(".sidebar-section").filter({
-      has: page.locator(".sidebar-section-title", { hasText: heading }),
-    });
-    const sectionToggle = section.getByRole("button", {
-      name: new RegExp(`^${heading}`),
-    });
-    await expect(sectionToggle).toHaveAttribute("aria-expanded", "false");
-    await expect(sectionToggle.locator(".sidebar-section-count")).toHaveText(
-      "1",
-    );
-    await sectionToggle.click();
-    await expect(
-      section.getByRole("button", { name: "Shared project" }),
-    ).toBeVisible();
-  }
   await page.reload();
+  await all.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(localToggle).toHaveAttribute("aria-expanded", "false");
-  await all.click();
-  await page.reload();
-  await expect(all).toHaveAttribute("aria-expanded", "false");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await all.click();
   await toggle.click();
   await expect(list.locator(".sidebar-project")).toHaveCount(5);
   await expect(list.locator(".sidebar-source-group")).toHaveCount(0);
   await page.reload();
+  await all.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await toggle.click();
   await page.getByRole("textbox", { name: "Filter projects" }).fill("Remote");
@@ -237,9 +221,7 @@ test("search keeps a matching pinned project in both pinned and project results"
   await page
     .getByRole("textbox", { name: "Filter projects" })
     .fill("Shared project");
-  const pinnedSection = page.locator(".sidebar-section").filter({
-    has: page.getByRole("button", { name: /^Pinned/ }),
-  });
+  const pinnedSection = page.locator("#pinned-projects-list");
   await expect(
     pinnedSection.getByRole("button", { name: "Shared project" }),
   ).toBeVisible();
@@ -254,30 +236,46 @@ test("search keeps a matching pinned project in both pinned and project results"
   ]);
 });
 
-test("opening a pinned project reveals its matching library row", async ({
+test("Show in projects opens the matching source group without opening the project", async ({
   page,
 }) => {
   await fixture(page);
-  const allProjects = page.getByRole("button", { name: /^All projects/ });
-  await allProjects.click();
-  await expect(allProjects).toHaveAttribute("aria-expanded", "false");
-  await page.getByRole("button", { name: /^Pinned/ }).click();
-  await page
+  await allProjectsButton(page).click();
+  const toggle = page.getByRole("button", { name: "Source view", exact: true });
+  await toggle.click();
+  const local = sourceGroup(page, "H:\\Projects");
+  await local.locator(".sidebar-source-toggle").click();
+  const network = sourceGroup(page, "\\\\server\\Team\\Projects");
+  await network.locator(".sidebar-source-toggle").click();
+
+  await page.getByRole("button", { name: "Projects dashboard" }).click();
+  const filter = page.getByRole("textbox", { name: "Filter projects" });
+  await filter.fill("Shared project");
+  const pinned = page
     .locator("#pinned-projects-list")
-    .getByRole("button", { name: "Shared project" })
-    .click();
-  await expect(allProjects).toHaveAttribute("aria-expanded", "true");
-  const libraryProject = page.locator(
-    '#all-projects-list .sidebar-project[data-project-id="local-shared"]',
-  );
+    .getByRole("button", { name: "Shared project" });
+  await pinned.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Show in projects" }).click();
+
+  const libraryProject = local.locator('[data-project-id="local-shared"]');
+  await expect(filter).toHaveValue("");
   await expect(libraryProject).toBeVisible();
-  await expect(libraryProject).toHaveClass(/active/);
+  await expect(libraryProject).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(network.locator(".sidebar-source-toggle")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Your projects." }),
+  ).toBeVisible();
 });
 
 test("grouped projects retain selection, context actions and source connection updates", async ({
   page,
 }) => {
   await fixture(page);
+  await allProjectsButton(page).click();
   await page.getByRole("button", { name: "Source view", exact: true }).click();
   const network = sourceGroup(page, "\\\\server\\Team\\Projects");
   await network
@@ -330,6 +328,7 @@ test("Source view fits default, minimum and maximum sidebar widths", async ({
   page,
 }, testInfo) => {
   await fixture(page);
+  await allProjectsButton(page).click();
   await page.getByRole("button", { name: "Source view", exact: true }).click();
   const sidebar = page.getByRole("complementary", { name: "Project library" });
   await sidebar.screenshot({ path: testInfo.outputPath("source-view.png") });
@@ -347,7 +346,7 @@ test("Source view fits default, minimum and maximum sidebar widths", async ({
     await expect
       .poll(() =>
         page
-          .locator(".sidebar-scroll")
+          .locator(".sidebar-scroll:visible")
           .evaluate((el) => el.scrollWidth - el.clientWidth),
       )
       .toBe(0);

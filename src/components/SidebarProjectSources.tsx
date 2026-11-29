@@ -1,4 +1,4 @@
-import { useId, useMemo, type ReactNode } from "react";
+import { useEffect, useId, useMemo, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, HardDrive } from "lucide-react";
 import type { Project, Source } from "../types";
 import { useStoredBoolean } from "../useStoredState";
@@ -7,15 +7,20 @@ function SourceGroup({
   source,
   projects,
   renderProject,
+  reveal,
 }: {
   source: Source;
   projects: Project[];
   renderProject: (project: Project) => ReactNode;
+  reveal: boolean;
 }) {
   const [folded, setFolded] = useStoredBoolean(
     `foldory.source-folded.${source.id}`,
   );
   const listId = useId();
+  useEffect(() => {
+    if (reveal) setFolded(false);
+  }, [reveal, setFolded]);
   return (
     <li className="sidebar-source-group">
       <button
@@ -63,10 +68,12 @@ export default function SidebarProjectSources({
   sources,
   projects,
   renderProject,
+  revealSourceId,
 }: {
   sources: Source[];
   projects: Project[];
   renderProject: (project: Project) => ReactNode;
+  revealSourceId?: string;
 }) {
   const bySource = useMemo(() => {
     const groups = new Map<string, Project[]>();
@@ -86,6 +93,7 @@ export default function SidebarProjectSources({
           source={source}
           projects={bySource.get(source.id) ?? []}
           renderProject={renderProject}
+          reveal={source.id === revealSourceId}
         />
       ))}
     </ul>
