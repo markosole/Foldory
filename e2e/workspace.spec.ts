@@ -186,6 +186,7 @@ async function openFixture(page: Page, seedSidebar = false) {
           }
           if (command.startsWith("plugin:")) return 1;
           if (command === "bootstrap") return structuredClone(data);
+          if (command === "show_file_window") return null;
           if (command === "get_assistant_access")
             return {
               mode: accessModes.get(String(args.projectId)) ?? "readOnly",
@@ -426,7 +427,7 @@ async function openFixture(page: Page, seedSidebar = false) {
                 "# Source document\n\nMarkdown file content.",
               revision: "fixture-revision",
             };
-          if (command === "read_image") {
+          if (command === "read_image" || command === "read_preview_asset") {
             const dataUrl = writtenFiles.get(String(args.path));
             if (!dataUrl?.startsWith("data:image/"))
               throw new Error("Fixture image is unavailable");
@@ -674,6 +675,243 @@ const sidebarProject = (page: Page) =>
   page
     .locator("#all-projects-list")
     .getByRole("button", { name: "Fixture Project", exact: true });
+
+test("showing a file window keeps its tab open and pinning orders the project’s tabs", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Expand Docs", exact: true }).click();
+  const first = "first.md";
+  const second = "second.md";
+  await page.getByRole("button", { name: first, exact: true }).click();
+  await page.getByRole("button", { name: second, exact: true }).click();
+  const fileTabs = page.getByRole("tablist", { name: "Open files" });
+  const secondTab = fileTabs.getByRole("tab", { name: second, exact: true });
+  await secondTab.click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Show in new window", exact: true })
+    .click();
+  await expect(secondTab).toHaveAttribute("aria-selected", "true");
+  expect((await calls(page, "show_file_window")).at(-1)?.args).toMatchObject({
+    projectId: "p0",
+    path: `Docs/${second}`,
+  });
+  await secondTab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Pin it", exact: true }).click();
+  await expect(fileTabs.getByRole("tab").first()).toHaveText(second);
+  await expect(secondTab).toHaveAttribute("aria-description", "Pinned file");
+  await secondTab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+  await expect(fileTabs.getByRole("tab").first()).toHaveText(first);
+  await expect(secondTab).not.toHaveAttribute(
+    "aria-description",
+    "Pinned file",
+  );
+});
+
+async function applyNativeCsp(page: Page) {
+  const config = JSON.parse(
+    readFileSync(
+      new URL("../src-tauri/tauri.conf.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  await page.route("**/", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      headers: {
+        ...response.headers(),
+        "content-security-policy": config.app.security.csp,
+      },
+    });
+  });
+}
+
+test("Files preview standalone HTML and embedded Markdown HTML", async ({
+  page,
+}, testInfo) => {
+  if (testInfo.project.name === "release") await applyNativeCsp(page);
+  const image =
+    "data:image/svg+xml;base64," +
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle cx="6" cy="6" r="6"/></svg>',
+    ).toString("base64");
+  await openFixture(page);
+  await page.evaluate(
+    async (files) => {
+      const ipc = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (
+              command: string,
+              args: Record<string, unknown>,
+            ) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      for (const [path, content] of Object.entries(files))
+        await ipc.invoke("write_file", { projectId: "p0", path, content });
+    },
+    {
+      "Docs/index.html": `<!doctype html>
+      <link rel="stylesheet" href="assets/page.css">
+      <meta http-equiv="refresh" content="0;url=https://example.com/">
+      <h1>Local page</h1>
+      <img src="assets/logo.svg" alt="Page logo" onload="throw new Error('executed')">
+      <a href="#details">Details</a>
+      <a href="https://example.com">External</a>
+      <p id="details">Page details</p>
+      <script>document.body.textContent = "Script ran";</script>`,
+      "Docs/assets/page.css":
+        '@import "colors.css"; h1 { background-image: url("logo.svg"); }',
+      "Docs/assets/colors.css": "h1 { color: rgb(12, 72, 152) }",
+      "Docs/assets/logo.svg": image,
+      "Docs/first.md": `<h1 align="center">Markdown header</h1>
+
+<p align="center"><img src="assets/logo.svg" alt="Markdown logo" width="12"></p>
+
+## Standard Markdown
+
+Inline <strong>HTML</strong>.
+
+<script>document.body.textContent = "Script ran";</script>
+
+\`\`\`html
+<h2>Code example</h2>
+\`\`\``,
+    },
+  );
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Expand Docs", exact: true }).click();
+  await page.getByRole("button", { name: "index.html", exact: true }).click();
+  const editor = page.getByLabel("Edit Docs/index.html");
+  await expect(
+    page.getByRole("button", { name: "Preview", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(editor).toBeVisible();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  const iframe = page.locator(
+    'iframe[title="HTML preview for Docs/index.html"]',
+  );
+  await expect(iframe).toHaveAttribute("sandbox", "");
+  const preview = iframe.contentFrame();
+  const heading = preview.getByRole("heading", { name: "Local page" });
+  await expect(heading).toHaveCSS("color", "rgb(12, 72, 152)");
+  await expect(heading).toHaveCSS("background-image", /^url\("data:image/);
+  await expect
+    .poll(() =>
+      preview
+        .getByRole("img", { name: "Page logo" })
+        .evaluate((element) => (element as HTMLImageElement).naturalWidth),
+    )
+    .toBe(12);
+  await expect(
+    preview.locator(
+      "script, meta[http-equiv=refresh], img[onload], a[href^=https]",
+    ),
+  ).toHaveCount(0);
+  await preview.getByRole("link", { name: "Details" }).click();
+  await expect(preview.locator("#details")).toBeVisible();
+
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await editor.locator(".cm-content").fill("<h1>Live edit</h1>");
+  await expect(
+    preview.getByRole("heading", { name: "Live edit" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "first.md", exact: true }).click();
+  const markdown = page.getByLabel("File preview");
+  await expect(
+    markdown.getByRole("heading", { name: "Markdown header" }),
+  ).toHaveCSS("text-align", "center");
+  await expect(
+    markdown.getByRole("heading", { name: "Standard Markdown" }),
+  ).toBeVisible();
+  await expect(markdown.locator("strong")).toHaveText("HTML");
+  await expect(
+    markdown.getByRole("img", { name: "Markdown logo" }),
+  ).toHaveAttribute("src", image);
+  await expect(markdown.locator("script")).toHaveCount(0);
+  await expect(markdown.locator("code")).toHaveText("<h2>Code example</h2>");
+});
+
+test("HTML and SVG opening views follow independent saved defaults", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.evaluate(async () => {
+    const ipc = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (
+            command: string,
+            args: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    await ipc.invoke("write_file", {
+      projectId: "p0",
+      path: "Docs/index.html",
+      content: "<h1>HTML fixture</h1>",
+    });
+    await ipc.invoke("write_file", {
+      projectId: "p0",
+      path: "Docs/logo.SVG",
+      content:
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="orange"/></svg>',
+    });
+  });
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Expand Docs", exact: true }).click();
+  await page.getByRole("button", { name: "index.html", exact: true }).click();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.getByRole("button", { name: "logo.SVG", exact: true }).click();
+  const image = page.getByRole("img", { name: "logo.SVG" });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => image.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+    .toBe(32);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Files & editor", exact: true })
+    .click();
+  await page.getByRole("combobox", { name: "Default HTML view" }).click();
+  await page.getByRole("option", { name: "Code", exact: true }).click();
+  await page.getByRole("combobox", { name: "Default SVG view" }).click();
+  await page.getByRole("option", { name: "Split", exact: true }).click();
+  await page.getByRole("button", { name: "Save file preferences" }).click();
+  await expect(
+    page.getByText("Settings saved.", { exact: true }),
+  ).toBeVisible();
+  expect(
+    (await calls(page, "save_settings")).at(-1)?.args.settings,
+  ).toMatchObject({
+    files: {
+      defaultMode: "preview",
+      htmlDefaultMode: "edit",
+      svgDefaultMode: "split",
+    },
+  });
+
+  await sidebarProject(page).click();
+  await expect(image).toBeVisible();
+  await expect(page.getByLabel("Edit Docs/logo.SVG")).toBeVisible();
+  await page.getByRole("tab", { name: "index.html", exact: true }).click();
+  await expect(page.getByLabel("Edit Docs/index.html")).toBeVisible();
+  await expect(page.locator("iframe.html-preview")).toHaveCount(0);
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await page.getByRole("tab", { name: "logo.SVG", exact: true }).click();
+  await page.getByRole("tab", { name: "index.html", exact: true }).click();
+  await expect(page.locator("iframe.html-preview")).toBeVisible();
+});
 
 test("file preferences save preview layout, fonts, editor defaults and session choices", async ({
   page,

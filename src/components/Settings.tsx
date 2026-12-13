@@ -47,6 +47,7 @@ import "./settings.css";
 import IntegrationSettings from "../integrations/IntegrationSettings";
 import { beforeNavigate } from "../navigation";
 import FilePreferences from "./FilePreferences";
+import { clearChangedFileViews } from "../fileSettings";
 import HelpPage from "./HelpPage";
 
 type Section =
@@ -352,6 +353,7 @@ export default function Settings({
           ? { indexing: normalizeIndexSettings(config.indexing) }
           : {}),
       });
+      clearChangedFileViews(data.settings.files, saved.files);
       setConfig(saved);
       await onRefresh();
     }, "Settings saved.");

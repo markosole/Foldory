@@ -13,9 +13,6 @@ import {
   ClipboardPaste,
   Copy,
   ExternalLink,
-  File,
-  FileCode2,
-  FileImage,
   FilePlus2,
   FileText,
   Folder,
@@ -48,6 +45,11 @@ import { useStoredScroll } from "../useStoredScroll";
 import { fileSettings, isPreviewImage } from "../fileSettings";
 import { clearFileZoom } from "../useFileZoom";
 import ImagePreview from "./ImagePreview";
+import FileTypeIcon from "./FileTypeIcon";
+import { PinnedFileIcon, WindowFileIcon } from "./FileActionIcons";
+import { fileWindows, type FileViewOptions } from "../fileWindows";
+import { usesTextEditor } from "../fileTypes";
+import { messageOf } from "../utils";
 import Assistant from "./Assistant";
 import DocumentPreview from "./DocumentPreview";
 import Editor from "./Editor";
@@ -58,20 +60,6 @@ import { useContextMenu, type MenuAction } from "./ContextMenus";
 import PanelResizeHandle, { usePanelWidth } from "./PanelResizeHandle";
 import "./workspace.css";
 
-function FileIcon({ entry }: { entry: FileEntry }) {
-  if (entry.directory) return <Folder size={17} className="file-icon folder" />;
-  if (/\.(md|txt|log|csv|xlsx|docx)$/i.test(entry.name))
-    return <FileText size={16} className="file-icon text" />;
-  if (/\.(png|jpe?g|gif|svg|webp|ico)$/i.test(entry.name))
-    return <FileImage size={16} className="file-icon image" />;
-  if (
-    /\.(js|jsx|ts|tsx|json|css|html|rs|py|c|cpp|cs|yml|yaml|toml)$/i.test(
-      entry.name,
-    )
-  )
-    return <FileCode2 size={16} className="file-icon code" />;
-  return <File size={16} className="file-icon" />;
-}
 export default function Workspace({
   project,
   settings,
@@ -90,10 +78,81 @@ export default function Workspace({
     tab,
     directory,
     openFiles,
+    pinnedFiles,
     activeFile: file,
     expandedFolders,
     explorerVisible,
   } = workspaceSession;
+  const pinned = new Set(pinnedFiles);
+  const displayedFiles = [
+    ...openFiles.filter((path) => pinned.has(path)),
+    ...openFiles.filter((path) => !pinned.has(path)),
+  ];
+  const [textAvailability, setTextAvailability] = useState<
+    Record<string, boolean>
+  >({});
+  const fileViews = useRef<Record<string, FileViewOptions>>({});
+  const lastReturn = useRef<number | undefined>(undefined);
+  function fileAvailable(path: string, available: boolean) {
+    setTextAvailability((current) =>
+      current[path] === available ? current : { ...current, [path]: available },
+    );
+    if (
+      openFile?.returnLabel &&
+      openFile.path === path &&
+      lastReturn.current !== openFile.token
+    ) {
+      lastReturn.current = openFile.token;
+      void fileWindows
+        .returned(openFile.returnLabel, available)
+        .catch((error) => onError(messageOf(error)));
+    }
+  }
+  function showFileWindow(path: string, options = fileViews.current[path]) {
+    return fileWindows
+      .show(project.id, path, options)
+      .catch((error) => onError(messageOf(error)));
+  }
+  function setPinnedFile(path: string) {
+    const change = () =>
+      setWorkspaceSession((current) => {
+        if (current.pinnedFiles.includes(path)) {
+          return {
+            ...current,
+            pinnedFiles: current.pinnedFiles.filter((file) => file !== path),
+          };
+        }
+        const alreadyOpen = current.openFiles.includes(path);
+        return {
+          ...current,
+          activeFile: alreadyOpen ? current.activeFile : path,
+          openFiles: alreadyOpen
+            ? current.openFiles
+            : [...current.openFiles, path],
+          pinnedFiles: [...current.pinnedFiles, path],
+        };
+      });
+    if (openFiles.includes(path)) change();
+    else void navigate(change);
+  }
+  function fileWindowAction(path: string): MenuAction[] {
+    return usesTextEditor(path) && textAvailability[path] !== false
+      ? [
+          {
+            label: "Show in new window",
+            icon: <WindowFileIcon size={14} />,
+            run: () => showFileWindow(path),
+          },
+        ]
+      : [];
+  }
+  function pinFileAction(path: string): MenuAction {
+    return {
+      label: pinned.has(path) ? "Unpin" : "Pin it",
+      icon: <PinnedFileIcon size={14} />,
+      run: () => setPinnedFile(path),
+    };
+  }
   const setTab = (tab: typeof workspaceSession.tab) =>
     setWorkspaceSession((current) => ({ ...current, tab }));
   const setDirectory = (next: import("react").SetStateAction<string>) =>
@@ -120,13 +179,15 @@ export default function Workspace({
       setWorkspaceSession((current) => {
         clearFileZoom(project.id, path);
         const openFiles = current.openFiles.filter((file) => file !== path);
-        const index = current.openFiles.indexOf(path);
+        const remaining = displayedFiles.filter((file) => file !== path);
+        const index = displayedFiles.indexOf(path);
         return {
           ...current,
           openFiles,
+          pinnedFiles: current.pinnedFiles.filter((file) => file !== path),
           activeFile:
             current.activeFile === path
-              ? (openFiles[Math.min(index, openFiles.length - 1)] ?? "")
+              ? (remaining[Math.min(index, remaining.length - 1)] ?? "")
               : current.activeFile,
         };
       }),
@@ -229,6 +290,9 @@ export default function Workspace({
           return {
             ...current,
             openFiles,
+            pinnedFiles: [
+              ...new Set(current.pinnedFiles.map(remap).filter(Boolean)),
+            ],
             activeFile: remap(current.activeFile) || openFiles[0] || "",
             expandedFolders: current.expandedFolders.map(remap).filter(Boolean),
           };
@@ -466,12 +530,20 @@ export default function Workspace({
     if (entry)
       actions.push({
         label: entry.directory ? "Open folder" : "Open file",
-        icon: entry.directory ? <FolderOpen size={14} /> : <File size={14} />,
+        icon: entry.directory ? (
+          <FolderOpen size={14} />
+        ) : (
+          <FileTypeIcon path={path} size={14} />
+        ),
         run: () =>
           entry.directory
             ? setDirectory(path)
             : navigate(() => openFileTab(path)),
       });
+    if (entry && !entry.directory && sources.length === 1) {
+      if (openFiles.includes(path)) actions.push(...fileWindowAction(path));
+      actions.push(pinFileAction(path));
+    }
     if (toggle)
       actions.push({
         label: expanded ? "Collapse folder" : "Expand folder",
@@ -742,6 +814,9 @@ export default function Workspace({
                     path="PROJECT.md"
                     preferences={settings.files}
                     refreshVersion={assistantFileVersions["project.md"] ?? 0}
+                    onShowWindow={(options) =>
+                      void showFileWindow("PROJECT.md", options)
+                    }
                     onError={onError}
                   />
                 </>
@@ -1024,7 +1099,12 @@ export default function Workspace({
                             : []
                         }
                         operationsDisabled={fileOperations.busy}
-                        icon={(entry) => <FileIcon entry={entry} />}
+                        icon={(entry) => (
+                          <FileTypeIcon
+                            path={entry.path}
+                            directory={entry.directory}
+                          />
+                        )}
                       />
                     )}
                   </div>
@@ -1105,7 +1185,7 @@ export default function Workspace({
                         if (next === null) return;
                         event.preventDefault();
                         void navigate(() => {
-                          openFileTab(openFiles[next]);
+                          openFileTab(displayedFiles[next]);
                           buttons[next].focus();
                         });
                       }}
@@ -1115,9 +1195,9 @@ export default function Workspace({
                         }
                       }}
                     >
-                      {openFiles.map((path) => (
+                      {displayedFiles.map((path) => (
                         <div
-                          className={`file-tab ${file === path ? "active" : ""}`}
+                          className={`file-tab ${file === path ? "active" : ""}${pinned.has(path) ? " pinned" : ""}`}
                           key={path}
                         >
                           <button
@@ -1127,10 +1207,30 @@ export default function Workspace({
                             tabIndex={file === path ? 0 : -1}
                             aria-controls="active-file-panel"
                             title={path}
+                            aria-description={
+                              pinned.has(path) ? "Pinned file" : undefined
+                            }
+                            aria-haspopup="menu"
+                            onContextMenu={(event) =>
+                              showMenu(event, `File actions for ${path}`, [
+                                ...fileWindowAction(path),
+                                pinFileAction(path),
+                                {
+                                  label: "Close file",
+                                  icon: <X size={14} />,
+                                  run: () => closeFileTab(path),
+                                },
+                              ])
+                            }
                             onClick={() =>
                               void navigate(() => openFileTab(path))
                             }
                           >
+                            {pinned.has(path) ? (
+                              <PinnedFileIcon size={14} />
+                            ) : (
+                              <FileTypeIcon path={path} size={13} />
+                            )}
                             <span>{path.split("/").pop()}</span>
                           </button>
                           <button
@@ -1147,6 +1247,18 @@ export default function Workspace({
                   ) : (
                     <span className="muted">Select a file</span>
                   )}
+                  {file &&
+                    usesTextEditor(file) &&
+                    textAvailability[file] === true && (
+                      <button
+                        className="icon-button small file-window-trigger"
+                        aria-label="Show in new window"
+                        title="Magic Window · Show in new window"
+                        onClick={() => void showFileWindow(file)}
+                      >
+                        <WindowFileIcon />
+                      </button>
+                    )}
                   {file && (
                     <button
                       className="icon-button small file-external"
@@ -1219,6 +1331,12 @@ export default function Workspace({
                           assistantFileVersions[file.toLowerCase()] ?? 0
                         }
                         onError={onError}
+                        onAvailability={(available) =>
+                          fileAvailable(file, available)
+                        }
+                        onViewOptions={(options) => {
+                          fileViews.current[file] = options;
+                        }}
                       />
                     )
                   ) : (
@@ -1226,8 +1344,8 @@ export default function Workspace({
                       <FolderOpen size={38} />
                       <h2>Your project, within reach</h2>
                       <p>
-                        Choose a file to read or edit it. Markdown supports a
-                        live split preview, and your edits save automatically.
+                        Open a file to edit its source or preview documents and
+                        images.
                       </p>
                       <span className="muted">
                         Browse folders on the left to get started.

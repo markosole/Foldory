@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { StreamLanguage } from "@codemirror/language";
-import type { Extension } from "@codemirror/state";
+import { Annotation, Transaction, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   undo,
@@ -18,11 +18,41 @@ import { useStoredScroll } from "../useStoredScroll";
 interface Props {
   path: string;
   content: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, previous?: string) => void;
   wrapLines: boolean;
   stateKey?: string;
   rememberPosition?: boolean;
   lineNumbers?: boolean;
+  readOnly?: boolean;
+  remoteSync?: boolean;
+}
+
+const fromSharedFile = Annotation.define<boolean>();
+
+function applySharedContent(view: EditorView, content: string) {
+  const current = view.state.doc.toString();
+  if (current === content) return;
+  let start = 0;
+  while (
+    start < current.length &&
+    start < content.length &&
+    current[start] === content[start]
+  )
+    start++;
+  let end = current.length;
+  let nextEnd = content.length;
+  while (
+    end > start &&
+    nextEnd > start &&
+    current[end - 1] === content[nextEnd - 1]
+  ) {
+    end--;
+    nextEnd--;
+  }
+  view.dispatch({
+    changes: { from: start, to: end, insert: content.slice(start, nextEnd) },
+    annotations: [fromSharedFile.of(true), Transaction.addToHistory.of(false)],
+  });
 }
 
 async function languageFor(path: string): Promise<Extension[]> {
@@ -37,8 +67,12 @@ async function languageFor(path: string): Promise<Extension[]> {
       }),
     ];
   if (ext === "json") return [(await import("@codemirror/lang-json")).json()];
-  if (["html", "htm"].includes(ext))
-    return [(await import("@codemirror/lang-html")).html()];
+  if (["html", "htm", "xhtml", "svg", "xml"].includes(ext))
+    return [
+      (await import("@codemirror/lang-html")).html({
+        selfClosingTags: ext === "svg" || ext === "xml" || ext === "xhtml",
+      }),
+    ];
   if (["css", "scss"].includes(ext))
     return [(await import("@codemirror/lang-css")).css()];
   if (ext === "rs") return [(await import("@codemirror/lang-rust")).rust()];
@@ -62,8 +96,11 @@ export default function CodeSurface({
   stateKey = `foldory:editor:${path}`,
   rememberPosition = true,
   lineNumbers = true,
+  readOnly = false,
+  remoteSync = false,
 }: Props) {
   const viewRef = useRef<EditorView | null>(null);
+  const initialContent = useRef(content);
   const showMenu = useContextMenu();
   const [extensions, setExtensions] = useState<Extension[]>([]);
   const scrollRef = useStoredScroll(
@@ -71,6 +108,10 @@ export default function CodeSurface({
     rememberPosition,
   );
   useEffect(() => () => scrollRef(null), [scrollRef]);
+  useEffect(() => {
+    if (remoteSync && viewRef.current)
+      applySharedContent(viewRef.current, content);
+  }, [content, remoteSync]);
   const editorExtensions = useMemo(
     () => (wrapLines ? [...extensions, EditorView.lineWrapping] : extensions),
     [extensions, wrapLines],
@@ -144,7 +185,7 @@ export default function CodeSurface({
           {
             label: "Undo",
             shortcut: "Ctrl+Z",
-            disabled: !undoDepth(view.state),
+            disabled: view.state.readOnly || !undoDepth(view.state),
             run: () => {
               undo(view);
               view.focus();
@@ -153,7 +194,7 @@ export default function CodeSurface({
           {
             label: "Redo",
             shortcut: "Ctrl+Y",
-            disabled: !redoDepth(view.state),
+            disabled: view.state.readOnly || !redoDepth(view.state),
             run: () => {
               redo(view);
               view.focus();
@@ -191,8 +232,17 @@ export default function CodeSurface({
           },
         ]);
       }}
-      value={content}
-      onChange={onChange}
+      value={remoteSync ? initialContent.current : content}
+      onChange={(value, update) => {
+        if (
+          !update.transactions.some((transaction) =>
+            transaction.annotation(fromSharedFile),
+          )
+        )
+          if (remoteSync) onChange(value, update.startState.doc.toString());
+          else onChange(value);
+      }}
+      readOnly={readOnly}
       theme={oneDark}
       extensions={editorExtensions}
       height="100%"

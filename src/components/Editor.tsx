@@ -3,11 +3,16 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
+  type ComponentPropsWithoutRef,
   type CSSProperties,
 } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type ExtraProps } from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
+import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
 import {
   AlertTriangle,
@@ -17,21 +22,59 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Folder,
   LoaderCircle,
   RotateCcw,
   WrapText,
 } from "lucide-react";
 import { api } from "../api";
 import { useAppDialog } from "./AppDialog";
-import type { FileDocument, FileSettings } from "../types";
-import { fileSettings } from "../fileSettings";
+import type { FileDocument, FileSettings, FileViewMode } from "../types";
+import { fileSettings, FILE_VIEW_DEFAULTS } from "../fileSettings";
+import { sourcePreviewKind } from "../fileTypes";
 import { useFileZoom } from "../useFileZoom";
 import FileZoomControls from "./FileZoomControls";
 import { readPreference, writePreference } from "../useWorkspaceSession";
 import { useStoredScroll } from "../useStoredScroll";
+import { projectAssetPath } from "../previewAssets";
 import MarkdownCodeBlock from "./MarkdownCodeBlock";
+import FileTypeIcon from "./FileTypeIcon";
+import { WindowFileIcon } from "./FileActionIcons";
+import {
+  sharedFileDocuments,
+  type FileViewOptions,
+  type FileWindowInfo,
+} from "../fileWindows";
+import { useSharedFile } from "../useSharedFile";
+import { messageOf } from "../utils";
 import "./workspace.css";
 const CodeSurface = lazy(() => import("./CodeSurface"));
+const HtmlPreview = lazy(() => import("./HtmlPreview"));
+
+function SvgPreview({ path, content }: { path: string; content: string }) {
+  const url = useMemo(
+    () =>
+      content.trim() &&
+      `data:image/svg+xml;charset=utf-8,${encodeURIComponent(content)}`,
+    [content],
+  );
+  const [failedUrl, setFailedUrl] = useState("");
+  return (
+    <div className="image-preview-surface svg-preview">
+      {url && url !== failedUrl ? (
+        <img
+          src={url}
+          alt={path.split("/").pop()}
+          onError={() => setFailedUrl(url)}
+        />
+      ) : (
+        <p role="status">
+          {url ? "This SVG could not be rendered." : "This SVG is empty."}
+        </p>
+      )}
+    </div>
+  );
+}
 
 interface Props {
   projectId: string;
@@ -39,6 +82,11 @@ interface Props {
   onError: (message: string) => void;
   refreshVersion?: number;
   preferences?: FileSettings;
+  fileWindow?: FileWindowInfo;
+  windowActions?: React.ReactNode;
+  onAvailability?: (available: boolean) => void;
+  onViewOptions?: (options: FileViewOptions) => void;
+  onShowWindow?: (options: FileViewOptions) => void;
 }
 interface Draft {
   content: string;
@@ -84,18 +132,69 @@ function storeDraft(session: Session): boolean {
     return false;
   }
 }
+interface PreviewFile {
+  projectId: string;
+  path: string;
+  refreshVersion: number;
+}
+
+function MarkdownFileImage({
+  file,
+  src,
+  ...props
+}: ComponentPropsWithoutRef<"img"> & { file: PreviewFile }) {
+  const { projectId, path, refreshVersion } = file;
+  const localPath = src && projectAssetPath(path, src);
+  const [asset, setAsset] = useState<{ path: string; url: string }>();
+  useEffect(() => {
+    if (!localPath) return;
+    let active = true;
+    setAsset(undefined);
+    void api
+      .readPreviewAsset(projectId, localPath)
+      .then((url) => {
+        if (active) setAsset({ path: localPath, url });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [projectId, localPath, refreshVersion]);
+
+  const url = localPath
+    ? asset?.path === localPath
+      ? asset.url
+      : undefined
+    : src && /^(https?:)?\/\//i.test(src)
+      ? src
+      : undefined;
+  return <img {...props} src={url} />;
+}
+
 export function Markdown({
   content,
   allowImages = true,
   allowLinks = true,
+  file,
 }: {
   content: string;
   allowImages?: boolean;
   allowLinks?: boolean;
+  file?: PreviewFile;
 }) {
   const [linkError, setLinkError] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  const fileImage = useMemo(() => {
+    if (!file) return undefined;
+    return function FileImage({
+      node: _node,
+      ...props
+    }: ComponentPropsWithoutRef<"img"> & ExtraProps) {
+      return <MarkdownFileImage {...props} file={file} />;
+    };
+  }, [file]);
   return (
-    <div className="markdown">
+    <div className="markdown" ref={root}>
       {linkError && (
         <p role="alert" className="inline-error">
           {linkError}
@@ -103,8 +202,13 @@ export function Markdown({
       )}
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        remarkRehypeOptions={file ? { clobberPrefix: "" } : undefined}
+        rehypePlugins={
+          file ? [rehypeRaw, rehypeSlug, rehypeSanitize] : undefined
+        }
         disallowedElements={allowImages ? undefined : ["img"]}
         components={{
+          img: fileImage,
           pre: ({ children }) => (
             <MarkdownCodeBlock>{children}</MarkdownCodeBlock>
           ),
@@ -118,6 +222,21 @@ export function Markdown({
                 rel="noreferrer"
                 onClick={(event) => {
                   event.preventDefault();
+                  if (file && href?.startsWith("#")) {
+                    let fragment = href.slice(1);
+                    try {
+                      fragment = decodeURIComponent(fragment);
+                    } catch {
+                      // Keep the literal fragment if it contains an invalid escape.
+                    }
+                    root.current
+                      ?.querySelector(
+                        `[id="${CSS.escape(`user-content-${fragment}`)}"]`,
+                      )
+                      ?.scrollIntoView();
+                    setLinkError("");
+                    return;
+                  }
                   if (!href || !/^https?:\/\//i.test(href)) {
                     setLinkError(
                       "This link is not a web URL. Open local files through the Files view.",
@@ -146,11 +265,19 @@ export default function Editor({
   onError,
   refreshVersion = 0,
   preferences,
+  fileWindow,
+  windowActions,
+  onAvailability,
+  onViewOptions,
+  onShowWindow,
 }: Props) {
   const dialog = useAppDialog();
   const config = fileSettings(preferences);
-  const rememberPositions = config.rememberSession && config.rememberPositions;
-  const [wrapLines, setWrapLines] = useState(config.wrapLines);
+  const rememberPositions =
+    !fileWindow && config.rememberSession && config.rememberPositions;
+  const [wrapLines, setWrapLines] = useState(
+    fileWindow?.options.wrap ?? config.wrapLines,
+  );
   const editorRoot = useRef<HTMLElement | null>(null);
   const [document, setDocument] = useState<FileDocument | null>(null);
   const [content, setContent] = useState("");
@@ -163,32 +290,65 @@ export default function Editor({
   const [recovery, setRecovery] = useState<Draft | null>(null);
   const [externalNotice, setExternalNotice] = useState("");
   const seenRefresh = useRef(refreshVersion);
-  const isMarkdown = /\.(md|mdx|markdown)$/i.test(path);
-  const viewKey = `foldory:workspace:${projectId}:file:${path}`;
+  const fileKind = sourcePreviewKind(path);
+  const isMarkdown = fileKind === "markdown";
+  const isHtml = fileKind === "html";
+  const isSvg = fileKind === "svg";
+  const canPreview = fileKind !== undefined;
+  const defaultSetting = FILE_VIEW_DEFAULTS.find(
+    ({ kind }) => kind === fileKind,
+  );
+  const defaultMode = defaultSetting ? config[defaultSetting.key] : "edit";
+  const shared = useSharedFile(
+    sharedFileDocuments,
+    projectId,
+    path,
+    refreshVersion,
+    onError,
+  );
+  const previewFile = useMemo(
+    () => ({ projectId, path, refreshVersion }),
+    [projectId, path, refreshVersion],
+  );
+  const viewKey = `foldory:${fileWindow ? "file-window" : "workspace"}:${projectId}:file:${path}`;
   const previewScroll = useStoredScroll(
     `${viewKey}:preview`,
     rememberPositions,
   );
-  const initialMode = () => {
-    const saved = rememberPositions
-      ? readPreference<string>(`${viewKey}:mode`, "")
-      : "";
-    return saved === "edit" || saved === "preview" || saved === "split"
-      ? saved
-      : isMarkdown
-        ? config.defaultMode
-        : "edit";
-  };
-  const [mode, setMode] = useState<"edit" | "preview" | "split">(initialMode);
-  useEffect(() => {
-    if (rememberPositions) writePreference(`${viewKey}:mode`, mode);
-  }, [viewKey, mode, rememberPositions]);
+  const [selectedView, setSelectedView] = useState(() => {
+    const saved =
+      fileWindow?.options.mode ??
+      (rememberPositions && canPreview
+        ? readPreference<FileViewMode | null>(`${viewKey}:mode`, null)
+        : null);
+    return {
+      file: viewKey,
+      defaultMode,
+      mode:
+        saved === "preview" || saved === "split" || saved === "edit"
+          ? saved
+          : defaultMode,
+    };
+  });
+  const mode =
+    selectedView.file === viewKey && selectedView.defaultMode === defaultMode
+      ? selectedView.mode
+      : defaultMode;
+  useEffect(
+    () => onViewOptions?.({ mode, wrap: wrapLines }),
+    [mode, wrapLines, onViewOptions],
+  );
+  function setMode(next: FileViewMode) {
+    setSelectedView({ file: viewKey, defaultMode, mode: next });
+    if (rememberPositions) writePreference(`${viewKey}:mode`, next);
+  }
   const zoom = useFileZoom(
     projectId,
     path,
     config,
     editorRoot,
     isMarkdown && mode === "preview" ? "preview" : "editor",
+    !fileWindow,
   );
   const session = useRef<Session | null>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -255,6 +415,7 @@ export default function Editor({
   );
 
   useEffect(() => {
+    if (sharedFileDocuments) return;
     let cancelled = false;
     const key = `${projectId}:${path}`;
     setLoading(true);
@@ -262,7 +423,6 @@ export default function Editor({
     setLoadError("");
     setSaveError("");
     setRecovery(null);
-    setMode(initialMode());
     void (async () => {
       try {
         try {
@@ -312,6 +472,7 @@ export default function Editor({
   }, [projectId, path, flush]);
 
   useEffect(() => {
+    if (sharedFileDocuments) return;
     if (seenRefresh.current === refreshVersion || loading) return;
     const active = session.current;
     if (!active || active.disposed) return;
@@ -359,6 +520,7 @@ export default function Editor({
   }, [refreshVersion, projectId, path, loading, recovery, updateState]);
 
   useEffect(() => {
+    if (sharedFileDocuments) return;
     const beforeNavigate = (event: Event) => {
       const active = session.current;
       if (active)
@@ -447,31 +609,96 @@ export default function Editor({
     active.error = "";
     edit(recovery.content);
     setRecovery(null);
-    setMode(isMarkdown ? "split" : "edit");
+    if (canPreview) setMode("split");
   }
 
-  if (loading)
+  const activeContent = sharedFileDocuments ? shared.content : content;
+  const activeLoading = sharedFileDocuments
+    ? !shared.snapshot && !shared.loadError
+    : loading;
+  const activeLoadError = sharedFileDocuments ? shared.loadError : loadError;
+  const activeSaveError = sharedFileDocuments
+    ? shared.inputError || shared.snapshot?.error
+    : saveError;
+  const activeRecovery = sharedFileDocuments ? shared.recovery : recovery;
+  const activeStatus = sharedFileDocuments
+    ? activeSaveError
+      ? "error"
+      : shared.saving
+        ? "saving"
+        : shared.sending || shared.snapshot?.dirty
+          ? "pending"
+          : "saved"
+    : status;
+  useEffect(() => {
+    if (!activeLoading) onAvailability?.(!activeLoadError);
+  }, [activeLoading, activeLoadError, onAvailability]);
+
+  function run(action: () => void | Promise<void>) {
+    void Promise.resolve()
+      .then(action)
+      .catch((error) => onError(messageOf(error)));
+  }
+
+  async function reloadShared() {
+    if (
+      (shared.snapshot?.dirty || shared.inputError) &&
+      !(await dialog.confirm({
+        title: "Reload disk version?",
+        message:
+          "Reloading discards the edited buffer. Copy the draft first if you need to keep those edits.",
+        confirmLabel: "Reload disk version",
+        danger: true,
+      }))
+    )
+      return;
+    await shared.reload();
+  }
+
+  async function overwriteShared() {
+    const revision = shared.snapshot?.conflictRevision;
+    if (
+      revision &&
+      (await dialog.confirm({
+        title: "Replace the disk version?",
+        message:
+          "Save the current shared edits over the version Foldory detected on disk.",
+        confirmLabel: "Replace file",
+        danger: true,
+      }))
+    )
+      await shared.flush(revision);
+  }
+
+  if (activeLoading)
     return (
       <div className="workspace-loading">
         <LoaderCircle className="spin" size={19} /> Opening {path}…
       </div>
     );
-  if (loadError || !document)
+  if (activeLoadError || (!sharedFileDocuments && !document))
     return (
       <div className="empty-state editor-error">
         <FileText size={32} />
         <h3>Unable to open this file</h3>
-        <p>{loadError}</p>
-        <button
-          className="button"
-          onClick={() =>
-            void api
-              .launchTool(projectId, "default", path)
-              .catch((error) => onError(String(error)))
-          }
-        >
-          <ExternalLink size={15} /> Open in default app
-        </button>
+        <p>{activeLoadError}</p>
+        {sharedFileDocuments && (
+          <button className="button" onClick={() => run(shared.reload)}>
+            Retry
+          </button>
+        )}
+        {!fileWindow && (
+          <button
+            className="button"
+            onClick={() =>
+              void api
+                .launchTool(projectId, "default", path)
+                .catch((error) => onError(String(error)))
+            }
+          >
+            <ExternalLink size={15} /> Open in default app
+          </button>
+        )}
       </div>
     );
 
@@ -500,28 +727,33 @@ export default function Editor({
       }}
     >
       <div className="editor-toolbar">
-        <span className="editor-filename">
-          <FileText size={15} />
+        <span className="editor-filename" title={path}>
+          <FileTypeIcon path={path} size={15} />
           {path}
         </span>
-        <span className={`save-state ${status}`} role="status">
-          {status === "saving" ? (
+        <span
+          className={`save-state ${activeStatus}${fileWindow ? " detached-save-state" : ""}`}
+          role="status"
+        >
+          {activeStatus === "saving" ? (
             <LoaderCircle size={13} className="spin" />
-          ) : status === "error" ? (
+          ) : activeStatus === "error" ? (
             <AlertTriangle size={13} />
           ) : (
             <Check size={13} />
           )}{" "}
-          {status === "saved"
+          {activeStatus === "saved"
             ? "Saved"
-            : status === "pending"
+            : activeStatus === "pending"
               ? "Unsaved changes"
-              : status === "saving"
+              : activeStatus === "saving"
                 ? "Saving…"
                 : "Save needs attention"}
         </span>
-        <FileZoomControls {...zoom} />
-        {(!isMarkdown || mode !== "preview") && (
+        {!fileWindow && (!(isHtml || isSvg) || mode !== "preview") && (
+          <FileZoomControls {...zoom} />
+        )}
+        {(!canPreview || mode !== "preview") && (
           <button
             type="button"
             className="editor-wrap-toggle"
@@ -533,8 +765,14 @@ export default function Editor({
             <WrapText size={16} />
           </button>
         )}
-        {isMarkdown && (
-          <div className="view-switch" aria-label="Markdown view">
+        {canPreview && (
+          <div
+            className="view-switch"
+            role="group"
+            aria-label={
+              isHtml ? "HTML view" : isSvg ? "SVG view" : "Markdown view"
+            }
+          >
             {(
               [
                 ["preview", Eye, "Preview"],
@@ -556,38 +794,74 @@ export default function Editor({
             ))}
           </div>
         )}
+        {onShowWindow && (
+          <button
+            type="button"
+            className="icon-button small"
+            aria-label="Show in new window"
+            title="Magic Window · Show in new window"
+            onClick={() => onShowWindow({ mode, wrap: wrapLines })}
+          >
+            <WindowFileIcon />
+          </button>
+        )}
+        {windowActions}
       </div>
-      {recovery && (
+      {activeRecovery && (
         <div className="editor-notice">
           <RotateCcw size={16} />
           <span>
             A recovered local draft is available from{" "}
-            {new Date(recovery.savedAt).toLocaleString()}.
+            {new Date(activeRecovery.savedAt).toLocaleString()}.
           </span>
-          <button className="button small" onClick={restore}>
+          <button
+            className="button small"
+            onClick={() =>
+              sharedFileDocuments ? run(shared.restore) : restore()
+            }
+          >
             Restore draft
           </button>
           <button
             className="button small ghost"
             onClick={() => {
+              if (sharedFileDocuments) {
+                run(shared.discard);
+                return;
+              }
               localStorage.removeItem(storageKey(`${projectId}:${path}`));
               setRecovery(null);
             }}
           >
             Discard draft
           </button>
+          {sharedFileDocuments && (
+            <button
+              className="button small ghost"
+              onClick={() =>
+                run(() => navigator.clipboard.writeText(activeRecovery.content))
+              }
+            >
+              Copy draft
+            </button>
+          )}
         </div>
       )}
-      {saveError && (
+      {activeSaveError && (
         <div className="editor-notice error" role="alert">
           <AlertTriangle size={17} />
           <span>
-            {saveError} Your edited text remains here and in a local recovery
-            draft.
+            {activeSaveError}
+            {!sharedFileDocuments &&
+              " Your edited text remains here and in a local recovery draft."}
           </span>
           <button
             className="button small"
             onClick={() => {
+              if (sharedFileDocuments) {
+                run(shared.retrySave);
+                return;
+              }
               const active = session.current;
               if (active) {
                 active.error = "";
@@ -597,13 +871,43 @@ export default function Editor({
           >
             Retry
           </button>
-          <button className="button small" onClick={() => void reload()}>
-            Reload disk version
-          </button>
-          <button className="button small" onClick={() => void overwrite()}>
-            Overwrite disk
-          </button>
+          {!shared.snapshot?.unavailable && (
+            <button
+              className="button small"
+              onClick={() =>
+                sharedFileDocuments ? run(reloadShared) : void reload()
+              }
+            >
+              Reload disk version
+            </button>
+          )}
+          {(!sharedFileDocuments || shared.snapshot?.conflictRevision) && (
+            <button
+              className="button small"
+              onClick={() =>
+                sharedFileDocuments ? run(overwriteShared) : void overwrite()
+              }
+            >
+              Overwrite disk
+            </button>
+          )}
+          {sharedFileDocuments && (
+            <button
+              className="button small"
+              onClick={() =>
+                run(() => navigator.clipboard.writeText(activeContent))
+              }
+            >
+              Copy draft
+            </button>
+          )}
         </div>
+      )}
+      {shared.snapshot?.dirty && shared.snapshot.draftError && (
+        <p className="editor-notice error" role="alert">
+          Foldory could not store a recovery draft. Keep this file open until it
+          saves.
+        </p>
       )}
       {externalNotice && (
         <div className="editor-notice error" role="alert">
@@ -614,8 +918,8 @@ export default function Editor({
           </button>
         </div>
       )}
-      <div className={`editor-body mode-${isMarkdown ? mode : "edit"}`}>
-        {(!isMarkdown || mode !== "preview") && (
+      <div className={`editor-body mode-${canPreview ? mode : "edit"}`}>
+        {(!canPreview || mode !== "preview") && (
           <div className="code-pane">
             <Suspense
               fallback={
@@ -627,12 +931,14 @@ export default function Editor({
             >
               <CodeSurface
                 path={path}
-                content={content}
-                onChange={edit}
+                content={activeContent}
+                onChange={sharedFileDocuments ? shared.edit : edit}
                 wrapLines={wrapLines}
                 stateKey={viewKey}
                 rememberPosition={rememberPositions}
                 lineNumbers={config.lineNumbers}
+                readOnly={shared.snapshot?.unavailable}
+                remoteSync={sharedFileDocuments}
               />
             </Suspense>
           </div>
@@ -645,23 +951,61 @@ export default function Editor({
             aria-label="File preview"
           >
             <Markdown
+              file={previewFile}
               content={
-                content ||
+                activeContent ||
                 "*This document is empty. Switch to Edit to start writing.*"
               }
             />
           </div>
         )}
+        {isHtml && mode !== "edit" && (
+          <Suspense
+            fallback={
+              <div className="workspace-loading html-preview">
+                Loading preview…
+              </div>
+            }
+          >
+            <HtmlPreview
+              content={activeContent}
+              {...{ projectId, path, refreshVersion }}
+            />
+          </Suspense>
+        )}
+        {isSvg && mode !== "edit" && (
+          <SvgPreview path={path} content={activeContent} />
+        )}
       </div>
       <footer className="editor-footer">
+        {fileWindow && (
+          <span className="file-window-project" title={fileWindow.projectName}>
+            <Folder size={14} color={fileWindow.color} aria-hidden="true" />
+            <span>{fileWindow.projectName}</span>
+          </span>
+        )}
         <span>UTF-8</span>
         <span>
           {isMarkdown
             ? "Markdown"
-            : path.split(".").pop()?.toUpperCase() || "Plain text"}
+            : isHtml
+              ? "HTML"
+              : path.split(".").pop()?.toUpperCase() || "Plain text"}
         </span>
-        <span>{content.split("\n").length.toLocaleString()} lines</span>
-        <span>Autosave · Ctrl+Z undo · Ctrl+F find</span>
+        <span>{activeContent.split("\n").length.toLocaleString()} lines</span>
+        {fileWindow ? (
+          <span className={`save-state ${activeStatus}`}>
+            {activeStatus === "error"
+              ? "Save needs attention"
+              : activeStatus === "saving"
+                ? "Saving…"
+                : activeStatus === "pending"
+                  ? "Unsaved changes"
+                  : "Saved"}
+          </span>
+        ) : (
+          <span>Autosave · Ctrl+Z undo · Ctrl+F find</span>
+        )}
       </footer>
     </section>
   );

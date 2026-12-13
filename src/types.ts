@@ -108,11 +108,15 @@ export interface ProjectIndexStats {
   status: string;
   message: string;
 }
+export type FileViewMode = "preview" | "edit" | "split";
+
 export interface FileSettings {
   rememberSession: boolean;
   restoreOpenFiles: boolean;
   rememberPositions: boolean;
-  defaultMode: "preview" | "edit" | "split";
+  defaultMode: FileViewMode;
+  htmlDefaultMode?: FileViewMode;
+  svgDefaultMode?: FileViewMode;
   wrapLines: boolean;
   lineNumbers: boolean;
   previewLayout: "boxed" | "full";
@@ -289,7 +293,12 @@ export interface ChatThread {
 export interface WorkspaceProps {
   project: Project;
   settings: Settings;
-  openFile?: { path: string; token: number; directory?: boolean };
+  openFile?: {
+    path: string;
+    token: number;
+    directory?: boolean;
+    returnLabel?: string;
+  };
   onError: (message: string) => void;
   onProjectChange: (project: Project) => void;
   onProjectContextMenu?: (

@@ -5,6 +5,7 @@ mod assistant_actions;
 mod assistant_sources;
 mod chat;
 mod core;
+mod file_windows;
 mod indexing;
 mod inspector;
 mod inspector_commands;
@@ -69,6 +70,7 @@ fn migrate_legacy_directory(
 
 struct NativeState {
     core: Arc<Core>,
+    file_windows: file_windows::FileWindows,
     ai: Arc<ai::AiState>,
     inspector: inspector_commands::InspectorPreview,
     chat_jobs: chat::ChatJobs,
@@ -187,8 +189,12 @@ async fn set_source_connected(
     connected: bool,
 ) -> Result<Bootstrap, String> {
     let jobs = state.chat_jobs.clone();
+    let files = state.file_windows.clone();
+    let handle = app.clone();
     let result = work(state.core.clone(), move |core| {
-        let data = core.set_source_connected(&id, connected)?;
+        let data = files.change_source(core, &handle, &id, || {
+            core.set_source_connected(&id, connected)
+        })?;
         jobs.cancel_removed_projects(core);
         Ok(decorate(data))
     })
@@ -200,10 +206,15 @@ async fn set_source_connected(
 }
 
 #[tauri::command]
-async fn remove_source(state: State<'_, NativeState>, id: String) -> Result<Bootstrap, String> {
+async fn remove_source(
+    state: State<'_, NativeState>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<Bootstrap, String> {
     let jobs = state.chat_jobs.clone();
+    let files = state.file_windows.clone();
     work(state.core.clone(), move |core| {
-        let data = core.remove_source(&id)?;
+        let data = files.change_source(core, &app, &id, || core.remove_source(&id))?;
         jobs.cancel_removed_projects(core);
         Ok(decorate(data))
     })
@@ -216,6 +227,7 @@ async fn scan_sources(
     app: tauri::AppHandle,
 ) -> Result<Bootstrap, String> {
     let result = work(state.core.clone(), |core| core.scan_sources().map(decorate)).await?;
+    state.file_windows.project_changed(&app, None);
     queue_index(&state, app);
     Ok(result)
 }
@@ -223,13 +235,16 @@ async fn scan_sources(
 #[tauri::command]
 async fn update_project(
     state: State<'_, NativeState>,
+    app: tauri::AppHandle,
     id: String,
     patch: ProjectPatch,
 ) -> Result<Project, String> {
-    work(state.core.clone(), move |core| {
+    let updated = work(state.core.clone(), move |core| {
         core.update_project(&id, patch)
     })
-    .await
+    .await?;
+    state.file_windows.project_changed(&app, Some(&updated.id));
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -294,22 +309,39 @@ async fn preview_file_operation(
 #[tauri::command]
 async fn execute_file_operation(
     state: State<'_, NativeState>,
+    app: tauri::AppHandle,
     project_id: String,
     request: core::FileOperationRequest,
     confirmation_token: String,
 ) -> Result<core::FileOperationResult, String> {
+    let files = state.file_windows.clone();
     work(state.core.clone(), move |core| {
-        core.execute_file_operation(&project_id, &request, &confirmation_token)
+        files.file_operation(core, &app, &project_id, &request, &confirmation_token)
     })
     .await
 }
 
 #[tauri::command]
 async fn read_file(
+    window: tauri::WebviewWindow,
     state: State<'_, NativeState>,
     project_id: String,
     path: String,
 ) -> Result<FileDocument, String> {
+    if file_windows::is_file_window(window.label()) {
+        state
+            .file_windows
+            .authorize_preview(window.label(), &project_id)?;
+        if !path
+            .rsplit('.')
+            .next()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("css"))
+        {
+            return Err(
+                "The file window can only read linked stylesheets through this command.".into(),
+            );
+        }
+    }
     work(state.core.clone(), move |core| {
         core.read_file(&project_id, &path)
     })
@@ -324,6 +356,22 @@ async fn read_image(
 ) -> Result<String, String> {
     work(state.core.clone(), move |core| {
         core.read_image(&project_id, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_preview_asset(
+    window: tauri::WebviewWindow,
+    state: State<'_, NativeState>,
+    project_id: String,
+    path: String,
+) -> Result<String, String> {
+    state
+        .file_windows
+        .authorize_preview(window.label(), &project_id)?;
+    work(state.core.clone(), move |core| {
+        core.read_preview_asset(&project_id, &path)
     })
     .await
 }
@@ -629,6 +677,97 @@ pub fn run() {
         return;
     }
 
+    let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        file_windows::show_file_window,
+        file_windows::file_window_info,
+        file_windows::file_window_ready,
+        file_windows::file_window_close,
+        file_windows::file_window_zoom,
+        file_windows::file_window_return,
+        file_windows::file_window_returned,
+        file_windows::file_window_count,
+        file_windows::file_window_flushed,
+        file_windows::flush_file_windows,
+        file_windows::file_document_join,
+        file_windows::file_document_leave,
+        file_windows::file_document_snapshot,
+        file_windows::file_document_edit,
+        file_windows::file_document_save,
+        file_windows::file_document_recover,
+        integration_catalog,
+        list_integrations,
+        save_integration,
+        remove_integration,
+        integration_workspace,
+        open_integration_project,
+        choose_integration_file,
+        bootstrap,
+        add_source,
+        set_source_connected,
+        remove_source,
+        scan_sources,
+        update_project,
+        touch_project,
+        create_project,
+        save_template,
+        delete_template,
+        list_directory,
+        preview_file_operation,
+        execute_file_operation,
+        read_file,
+        read_image,
+        read_preview_asset,
+        write_file,
+        create_entry,
+        search_files,
+        rebuild_index,
+        index_status,
+        index_defaults,
+        index_statistics,
+        search_folders,
+        clear_project_index,
+        reindex_project,
+        save_settings,
+        choose_directory,
+        launch_tool,
+        detect_supported_tools,
+        git_info,
+        save_ai_key,
+        ai::ai_preferences,
+        ai::set_ai_selection,
+        ai::save_preferred_local_models,
+        ai::ai_provider_catalog,
+        ai::test_ai_provider,
+        ai::open_ai_provider,
+        open_external_url,
+        inspector_commands::get_inspector_write_access,
+        inspector_commands::set_inspector_write_access,
+        inspector_commands::draft_project_overview,
+        inspector_commands::prepare_inspector_context,
+        inspector_commands::discard_inspector_context,
+        inspector_commands::apply_project_overview,
+        ask_ai,
+        chat::list_chats,
+        assistant_sources::prepare_assistant_sources,
+        assistant_sources::approve_assistant_sources,
+        assistant_sources::discard_assistant_sources,
+        assistant_sources::examine_file,
+        word_parser::prepare_word_document,
+        word_parser::parse_word_page,
+        word_parser::complete_word_document,
+        word_parser::prepare_word_source,
+        assistant_actions::get_assistant_access,
+        assistant_actions::set_assistant_access,
+        assistant_actions::decide_assistant_action,
+        chat::create_chat,
+        chat::open_chat,
+        chat::set_chat_archived,
+        chat::get_chat,
+        chat::send_chat_message,
+        chat::stop_chat,
+        chat::delete_chat,
+        chat::delete_chat_message
+    ];
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -638,12 +777,22 @@ pub fn run() {
             }
         }))
         .on_page_load(|webview, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
                 // The lightweight frontend reveal normally shows the window as
                 // soon as the startup shell is parsed. This native fallback
                 // guarantees startup still succeeds if that script cannot run.
                 let _ = webview.window().show();
                 let _ = webview.window().set_focus();
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<NativeState>()
+                    .file_windows
+                    .cleanup(window.app_handle(), window.label());
             }
         })
         .setup(|app| {
@@ -669,12 +818,14 @@ pub fn run() {
                     );
                     (data, local.join("ai"))
                 };
+            let file_windows = file_windows::FileWindows::new(&data_dir);
             let core = Arc::new(Core::new(data_dir).map_err(std::io::Error::other)?);
             let maintenance = Arc::new(AtomicBool::new(false));
             let reindex = Arc::new(AtomicBool::new(false));
             let force_reindex = Arc::new(AtomicBool::new(false));
             app.manage(NativeState {
                 core: core.clone(),
+                file_windows,
                 ai: Arc::new(ai::AiState::new(ai_dir)),
                 inspector: inspector_commands::InspectorPreview::default(),
                 chat_jobs: chat::ChatJobs::default(),
@@ -693,80 +844,17 @@ pub fn run() {
             );
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            integration_catalog,
-            list_integrations,
-            save_integration,
-            remove_integration,
-            integration_workspace,
-            open_integration_project,
-            choose_integration_file,
-            bootstrap,
-            add_source,
-            set_source_connected,
-            remove_source,
-            scan_sources,
-            update_project,
-            touch_project,
-            create_project,
-            save_template,
-            delete_template,
-            list_directory,
-            preview_file_operation,
-            execute_file_operation,
-            read_file,
-            read_image,
-            write_file,
-            create_entry,
-            search_files,
-            rebuild_index,
-            index_status,
-            index_defaults,
-            index_statistics,
-            search_folders,
-            clear_project_index,
-            reindex_project,
-            save_settings,
-            choose_directory,
-            launch_tool,
-            detect_supported_tools,
-            git_info,
-            save_ai_key,
-            ai::ai_preferences,
-            ai::set_ai_selection,
-            ai::save_preferred_local_models,
-            ai::ai_provider_catalog,
-            ai::test_ai_provider,
-            ai::open_ai_provider,
-            open_external_url,
-            inspector_commands::get_inspector_write_access,
-            inspector_commands::set_inspector_write_access,
-            inspector_commands::draft_project_overview,
-            inspector_commands::prepare_inspector_context,
-            inspector_commands::discard_inspector_context,
-            inspector_commands::apply_project_overview,
-            ask_ai,
-            chat::list_chats,
-            assistant_sources::prepare_assistant_sources,
-            assistant_sources::approve_assistant_sources,
-            assistant_sources::discard_assistant_sources,
-            assistant_sources::examine_file,
-            word_parser::prepare_word_document,
-            word_parser::parse_word_page,
-            word_parser::complete_word_document,
-            word_parser::prepare_word_source,
-            assistant_actions::get_assistant_access,
-            assistant_actions::set_assistant_access,
-            assistant_actions::decide_assistant_action,
-            chat::create_chat,
-            chat::open_chat,
-            chat::set_chat_archived,
-            chat::get_chat,
-            chat::send_chat_message,
-            chat::stop_chat,
-            chat::delete_chat,
-            chat::delete_chat_message
-        ])
+        .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            if file_windows::is_file_window(invoke.message.webview_ref().label())
+                && !file_windows::allowed(invoke.message.command())
+            {
+                invoke
+                    .resolver
+                    .reject("This command is unavailable in a file window.");
+                return true;
+            }
+            commands(invoke)
+        })
         .run(tauri::generate_context!())
         .expect("Foldory could not start");
 }

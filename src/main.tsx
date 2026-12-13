@@ -1,8 +1,11 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { isFileWindow } from "./fileWindows";
 import { AppDialogProvider } from "./components/AppDialog";
 import "./styles.css";
+
+const FileWindow = React.lazy(() => import("./components/FileWindow"));
 
 function migrateLegacyStorage() {
   try {
@@ -24,12 +27,18 @@ function migrateLegacyStorage() {
   }
 }
 
-migrateLegacyStorage();
+if (!isFileWindow) migrateLegacyStorage();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <AppDialogProvider>
-      <App />
+      {isFileWindow ? (
+        <React.Suspense fallback={null}>
+          <FileWindow />
+        </React.Suspense>
+      ) : (
+        <App />
+      )}
     </AppDialogProvider>
   </React.StrictMode>,
 );

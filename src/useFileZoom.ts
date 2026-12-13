@@ -16,6 +16,7 @@ export function useFileZoom(
   config: FileSettings,
   root: RefObject<HTMLElement | null>,
   defaultTarget: Target,
+  enabled = true,
 ) {
   const key = `${projectId}:${path}`;
   const [overrides, setOverrides] = useState<Zoom>(
@@ -38,6 +39,7 @@ export function useFileZoom(
     setOverrides({});
   }
   useEffect(() => {
+    if (!enabled) return;
     const listener = (event: KeyboardEvent) => {
       if (
         !(event.ctrlKey || event.metaKey) ||
@@ -67,7 +69,7 @@ export function useFileZoom(
     };
     window.addEventListener("keydown", listener, true);
     return () => window.removeEventListener("keydown", listener, true);
-  }, [key, target, size, root]);
+  }, [key, target, size, root, enabled]);
   return {
     editor,
     preview,

@@ -64,6 +64,13 @@ import ContextMenus from "./components/ContextMenus";
 import PanelResizeHandle, {
   usePanelWidth,
 } from "./components/PanelResizeHandle";
+import { useAppDialog } from "./components/AppDialog";
+import {
+  fileWindows,
+  listenToFileWindow,
+  sharedFileDocuments,
+  type FileWindowTarget,
+} from "./fileWindows";
 const Workspace = lazy(() => import("./components/Workspace"));
 const Settings = lazy(() => import("./components/Settings"));
 const Onboarding = lazy(() => import("./components/Onboarding"));
@@ -133,6 +140,7 @@ const empty: Bootstrap = {
 };
 
 export default function App() {
+  const dialog = useAppDialog();
   const [data, setData] = useState<Bootstrap>(empty);
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<View>("dashboard");
@@ -156,6 +164,7 @@ export default function App() {
     path: string;
     token: number;
     directory?: boolean;
+    returnLabel?: string;
   }>();
   const [collapsed, setCollapsed] = useState(false);
   const [workspacesFolded, setWorkspacesFolded] = useStoredBoolean(
@@ -328,10 +337,29 @@ export default function App() {
         event.preventDefault();
         if (closing) return;
         closing = true;
+        let closingRoot: HTMLElement | null = null;
         try {
+          if (sharedFileDocuments) {
+            const count = await fileWindows.count();
+            if (
+              count &&
+              !(await dialog.confirm({
+                title: "Close Foldory and its file windows?",
+                message: `Foldory will save open edits and close ${count} separate file ${count === 1 ? "window" : "windows"}.`,
+                confirmLabel: "Close Foldory",
+              }))
+            ) {
+              closing = false;
+              return;
+            }
+            closingRoot = document.getElementById("root");
+            if (closingRoot) closingRoot.inert = true;
+          }
           await beforeNavigate();
+          if (sharedFileDocuments) await fileWindows.flush(true);
           await getCurrentWindow().destroy();
         } catch (error) {
+          if (closingRoot) closingRoot.inert = false;
           onError(messageOf(error));
           closing = false;
         }
@@ -344,7 +372,7 @@ export default function App() {
       disposed = true;
       cleanup.forEach((stop) => stop());
     };
-  }, [refresh, onError]);
+  }, [refresh, onError, dialog]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 3500);
@@ -385,7 +413,12 @@ export default function App() {
     }
   }
   const selectProject = useCallback(
-    async (project: Project, file?: string, directory = false) => {
+    async (
+      project: Project,
+      file?: string,
+      directory = false,
+      returnLabel?: string,
+    ) => {
       try {
         await beforeNavigate();
         if (!project.available)
@@ -397,17 +430,56 @@ export default function App() {
         setSelectedId(project.id);
         setOpenFile(
           file !== undefined
-            ? { path: file, directory, token: Date.now() }
+            ? { path: file, directory, token: Date.now(), returnLabel }
             : undefined,
         );
         setView("project");
         setError("");
+        return true;
       } catch (error) {
         onError(messageOf(error));
+        return false;
       }
     },
     [mergeProject, onError],
   );
+  useEffect(() => {
+    if (!sharedFileDocuments) return;
+    let disposed = false;
+    const cleanup: (() => void)[] = [];
+    for (const listener of [
+      listenToFileWindow<string>("file-window-error", (event) =>
+        onError(event.payload),
+      ),
+      listenToFileWindow<[FileWindowTarget, string]>(
+        "file-window-return",
+        async ({ payload: [target, label] }) => {
+          try {
+            const project = data.projects.find(
+              (candidate) => candidate.id === target.projectId,
+            );
+            if (
+              !project ||
+              !(await selectProject(project, target.path, false, label))
+            )
+              await fileWindows.returned(label, false);
+          } catch (cause) {
+            onError(messageOf(cause));
+          }
+        },
+      ),
+    ])
+      void listener
+        .then((stop) => {
+          if (disposed) stop();
+          else cleanup.push(stop);
+        })
+        .catch((cause) => onError(messageOf(cause)));
+    return () => {
+      disposed = true;
+      cleanup.forEach((stop) => stop());
+    };
+  }, [data.projects, selectProject, onError]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;

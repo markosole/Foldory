@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "file-window",
+  "description": "Allow the bundled file window to listen for native editor and close events.",
+  "windows": ["file-window-*"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

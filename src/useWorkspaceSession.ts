@@ -6,6 +6,7 @@ export interface WorkspaceSession {
   tab: "overview" | "files" | "git" | "assistant";
   directory: string;
   openFiles: string[];
+  pinnedFiles: string[];
   activeFile: string;
   expandedFolders: string[];
   explorerVisible: boolean;
@@ -57,6 +58,7 @@ export function useWorkspaceSession(
         : "overview",
       directory: typeof saved?.directory === "string" ? saved.directory : "",
       openFiles,
+      pinnedFiles: paths(saved?.pinnedFiles),
       activeFile: openFiles.includes(saved?.activeFile ?? "")
         ? saved!.activeFile!
         : (openFiles[0] ?? ""),

@@ -235,6 +235,8 @@ pub struct FileSettings {
     pub restore_open_files: bool,
     pub remember_positions: bool,
     pub default_mode: String,
+    pub html_default_mode: String,
+    pub svg_default_mode: String,
     pub wrap_lines: bool,
     pub line_numbers: bool,
     pub preview_layout: String,
@@ -251,6 +253,8 @@ impl Default for FileSettings {
             restore_open_files: true,
             remember_positions: true,
             default_mode: "preview".into(),
+            html_default_mode: "preview".into(),
+            svg_default_mode: "preview".into(),
             wrap_lines: true,
             line_numbers: true,
             preview_layout: "boxed".into(),
@@ -264,7 +268,13 @@ impl Default for FileSettings {
 
 impl FileSettings {
     pub fn validate(&self) -> Result<(), String> {
-        if !["preview", "edit", "split"].contains(&self.default_mode.as_str())
+        if [
+            &self.default_mode,
+            &self.html_default_mode,
+            &self.svg_default_mode,
+        ]
+        .into_iter()
+        .any(|mode| !matches!(mode.as_str(), "preview" | "edit" | "split"))
             || !["boxed", "full"].contains(&self.preview_layout.as_str())
             || !(320..=1800).contains(&self.preview_width)
             || self.full_width_padding > 80

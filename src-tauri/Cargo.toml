@@ -35,7 +35,8 @@ base64 = "0.22"
 zip = { version = "9.6", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
+webview2-com = "0.39"
+windows-sys = { version = "0.61", features = ["Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 debug = 0

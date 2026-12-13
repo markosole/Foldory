@@ -1,7 +1,7 @@
 import type { FormEvent } from "react";
 import { Save } from "lucide-react";
-import type { FileSettings } from "../types";
-import { fileSettings, FONT_SIZES } from "../fileSettings";
+import type { FileSettings, FileViewMode } from "../types";
+import { fileSettings, FILE_VIEW_DEFAULTS, FONT_SIZES } from "../fileSettings";
 import AppSelect from "./AppSelect";
 
 export default function FilePreferences({
@@ -64,23 +64,6 @@ export default function FilePreferences({
         <h3>Editor</h3>
         <div className="file-preferences-grid">
           <label className="field">
-            Default Markdown view
-            <AppSelect
-              aria-label="Default Markdown view"
-              value={config.defaultMode}
-              onChange={(defaultMode) =>
-                update({
-                  defaultMode: defaultMode as FileSettings["defaultMode"],
-                })
-              }
-              options={[
-                { value: "preview", label: "Preview" },
-                { value: "edit", label: "Edit" },
-                { value: "split", label: "Split" },
-              ]}
-            />
-          </label>
-          <label className="field">
             Editor font size
             <AppSelect
               aria-label="Editor font size"
@@ -110,6 +93,29 @@ export default function FilePreferences({
           <span>Show line numbers</span>
         </label>
         <h3>Preview</h3>
+        <p className="settings-help">
+          Choose how each format opens. Changing a default resets remembered
+          views for that format.
+        </p>
+        <div className="file-preferences-grid">
+          {FILE_VIEW_DEFAULTS.map(({ key, label, extensions }) => (
+            <label className="field" key={key}>
+              {label}
+              <AppSelect
+                aria-label={label}
+                value={config[key]}
+                disabled={busy}
+                onChange={(mode) => update({ [key]: mode as FileViewMode })}
+                options={[
+                  { value: "preview", label: "Preview" },
+                  { value: "edit", label: "Code" },
+                  { value: "split", label: "Split" },
+                ]}
+              />
+              <small>{extensions}</small>
+            </label>
+          ))}
+        </div>
         <div className="file-preferences-grid">
           <label className="field">
             Preview layout

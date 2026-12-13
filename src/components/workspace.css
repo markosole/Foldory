@@ -528,9 +528,6 @@
   text-overflow: ellipsis;
   flex: 1;
 }
-.file-entry > svg {
-  flex-shrink: 0;
-}
 .file-entry:hover {
   background: #282c2e;
 }
@@ -539,19 +536,11 @@
   color: #f3f5f4;
 }
 .file-icon {
-  color: #869398;
+  flex-shrink: 0;
+  color: var(--file-icon-color, #869398);
 }
 .file-icon.folder {
   color: #b3bca7;
-}
-.file-icon.code {
-  color: #b1a0d1;
-}
-.file-icon.text {
-  color: #9aaec2;
-}
-.file-icon.image {
-  color: #90b6a9;
 }
 .explorer-message {
   padding: 17px 9px;
@@ -649,6 +638,9 @@
   cursor: pointer;
 }
 .file-tab > [role="tab"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   padding: 9px 10px;
   font-size: 11px;
@@ -692,6 +684,77 @@
 .file-external {
   margin-left: auto;
   flex-shrink: 0;
+}
+.file-window-trigger {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: #b7d5c8;
+  background: #293a35;
+}
+.file-window-trigger + .file-external {
+  margin-left: 0;
+}
+.file-tab.pinned [role="tab"] > svg {
+  color: #a1c1b6;
+}
+.detached-file-window {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-width: 0;
+  background: #171819;
+}
+.detached-file-window .editor-toolbar {
+  gap: 7px;
+  padding-inline: 12px;
+}
+.detached-file-window .editor-filename {
+  margin-right: auto;
+}
+.detached-file-window .detached-save-state {
+  display: none;
+}
+.detached-file-window .view-switch button span {
+  display: inline;
+}
+.detached-window-zoom .zoom-percentage {
+  min-width: 37px;
+  font-size: 11px;
+}
+.detached-file-window .editor-footer {
+  padding-inline: 12px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.file-window-project {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  color: #d3d9db;
+}
+.file-window-project span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-window-project svg {
+  flex: none;
+}
+.detached-file-window .editor-footer .save-state {
+  display: flex;
+  white-space: nowrap;
+}
+@media (max-width: 520px) {
+  .detached-file-window .view-switch button span {
+    display: none;
+  }
+  .detached-file-window .mode-split {
+    flex-direction: column;
+  }
+  .detached-file-window .mode-split .code-pane {
+    border-right: 0;
+    border-bottom: 1px solid #33383b;
+  }
 }
 .document-editor {
   display: flex;
@@ -828,6 +891,15 @@
 }
 .mode-split .preview-pane {
   padding: 26px;
+}
+.html-preview {
+  border: 0;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+iframe.html-preview {
+  background: white;
 }
 .file-editor .editor-toolbar {
   flex-wrap: wrap;
@@ -1127,7 +1199,9 @@
   .editor-filename {
     max-width: 130px;
   }
-  .mode-split .preview-pane {
+  .workspace .mode-split .preview-pane,
+  .workspace .mode-split .html-preview,
+  .workspace .mode-split .svg-preview {
     display: none;
   }
   .git-view {

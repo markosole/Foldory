@@ -14,10 +14,12 @@ use uuid::Uuid;
 
 #[path = "file_operations.rs"]
 mod file_operations;
-pub use file_operations::{FileOperationPlan, FileOperationRequest, FileOperationResult};
+pub use file_operations::{
+    FileOperationKind, FileOperationPlan, FileOperationRequest, FileOperationResult,
+};
 
 type Result<T> = std::result::Result<T, String>;
-const MAX_EDIT: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_EDIT: u64 = 2 * 1024 * 1024;
 const MAX_INDEX_FILE: u64 = 512 * 1024;
 const MAX_INDEX_TEXT: usize = 64 * 1024;
 const SCHEMA: &str = include_str!("migrations/schema.sql");
@@ -47,6 +49,25 @@ fn id() -> String {
 }
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+fn image_mime(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "avif" => "image/avif",
+        "bmp" | "dib" => "image/bmp",
+        "gif" => "image/gif",
+        "ico" | "cur" => "image/x-icon",
+        "jpg" | "jpeg" | "jpe" | "jfif" => "image/jpeg",
+        "png" | "apng" => "image/png",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+fn path_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 fn encode<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(err)
@@ -903,6 +924,37 @@ impl Core {
         ))
     }
 
+    pub fn read_preview_asset(&self, project_id: &str, path: &str) -> Result<String> {
+        use base64::Engine;
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        let target = self.validated_path(project_id, path)?;
+        let extension = path_extension(&target);
+        let mime = image_mime(&extension)
+            .or(match extension.as_str() {
+                "woff" => Some("font/woff"),
+                "woff2" => Some("font/woff2"),
+                _ => None,
+            })
+            .ok_or("Unsupported preview asset.")?;
+        let metadata = fs::metadata(&target).map_err(err)?;
+        if !metadata.is_file() || metadata.len() > LIMIT {
+            return Err("Preview assets must be files up to 8 MiB.".into());
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(target)
+            .map_err(err)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(err)?;
+        if bytes.len() > LIMIT as usize {
+            return Err("File grew beyond the preview asset limit.".into());
+        }
+        Ok(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
+    }
+
     pub fn read_file(&self, project_id: &str, path: &str) -> Result<FileDocument> {
         let target = self.validated_path(project_id, path)?;
         let meta = fs::metadata(&target).map_err(err)?;
@@ -1598,16 +1650,20 @@ mod tests {
         assert!(migrated.files.remember_session);
         assert_eq!(migrated.files.editor_font_size, 12);
         assert_eq!(migrated.files.preview_font_size, 13);
+        assert_eq!(migrated.files.html_default_mode, "preview");
+        assert_eq!(migrated.files.svg_default_mode, "preview");
         let mut settings = core.settings().unwrap();
         settings.files.preview_layout = "full".into();
         settings.files.preview_width = 1200;
         settings.files.preview_font_size = 46;
         settings.files.restore_open_files = false;
+        settings.files.html_default_mode = "edit".into();
+        settings.files.svg_default_mode = "split".into();
         core.save_settings(settings.clone()).unwrap();
         settings.files.editor_font_size = 47;
         assert!(core.save_settings(settings.clone()).is_err());
         settings.files.editor_font_size = 12;
-        settings.files.default_mode = "invalid".into();
+        settings.files.svg_default_mode = "invalid".into();
         assert!(core.save_settings(settings).is_err());
         let data_dir = core.data_dir.clone();
         drop(core);
@@ -1616,6 +1672,8 @@ mod tests {
         assert_eq!(saved.preview_width, 1200);
         assert_eq!(saved.preview_font_size, 46);
         assert!(!saved.restore_open_files);
+        assert_eq!(saved.html_default_mode, "edit");
+        assert_eq!(saved.svg_default_mode, "split");
     }
     #[test]
     fn index_search_excludes_private_content_and_ignores() {

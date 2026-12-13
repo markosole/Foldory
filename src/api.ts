@@ -103,6 +103,8 @@ export const api = {
     call<FileDocument>("read_file", { projectId, path }),
   readImage: (projectId: string, path: string) =>
     call<string>("read_image", { projectId, path }),
+  readPreviewAsset: (projectId: string, path: string) =>
+    call<string>("read_preview_asset", { projectId, path }),
   examineFile: (projectId: string, path: string) =>
     call<FileExamination>("examine_file", { projectId, path }),
   prepareWordDocument: (
