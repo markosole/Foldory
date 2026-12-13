@@ -490,7 +490,6 @@ pub(crate) fn allowed(command: &str) -> bool {
         "file_window_info"
             | "file_window_ready"
             | "file_window_close"
-            | "file_window_zoom"
             | "file_window_return"
             | "file_document_join"
             | "file_document_leave"
@@ -739,16 +738,6 @@ pub(crate) fn file_window_close(window: WebviewWindow) -> Result<(), String> {
         return Err("Select a file window to close.".into());
     }
     window.destroy().map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub(crate) fn file_window_zoom(window: WebviewWindow, percent: u8) -> Result<(), String> {
-    if !is_file_window(window.label()) {
-        return Err("Select a file window to zoom.".into());
-    }
-    window
-        .set_zoom(f64::from(percent.clamp(75, 175)) / 100.0)
-        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

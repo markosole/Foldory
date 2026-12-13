@@ -65,7 +65,6 @@ export const fileWindows = {
   info: () => call<FileWindowInfo>("file_window_info"),
   ready: () => call<void>("file_window_ready"),
   close: () => call<void>("file_window_close"),
-  zoom: (percent: number) => call<void>("file_window_zoom", { percent }),
   return: () => call<void>("file_window_return"),
   returned: (label: string, accepted: boolean) =>
     call<void>("file_window_returned", { label, accepted }),

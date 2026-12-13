@@ -721,6 +721,14 @@
   min-width: 37px;
   font-size: 11px;
 }
+.detached-file-window .detached-preview-layout {
+  width: 106px;
+  flex: none;
+}
+.detached-file-window .detached-preview-layout .app-select-trigger {
+  min-height: 28px;
+  padding-block: 4px;
+}
 .detached-file-window .editor-footer {
   padding-inline: 12px;
   font-size: 11px;
@@ -900,6 +908,40 @@
 }
 iframe.html-preview {
   background: white;
+}
+.detached-preview,
+.detached-preview-area {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.detached-preview.preview-boxed {
+  padding-inline: clamp(12px, 3vw, 36px);
+}
+.detached-preview.preview-boxed > .detached-preview-area {
+  max-width: var(--preview-width, 960px);
+  margin-inline: auto;
+}
+.detached-preview.preview-full {
+  padding-inline: var(--preview-padding, 16px);
+}
+.detached-preview-area > .preview-pane,
+.detached-preview-area > .svg-preview {
+  padding-inline: 0;
+}
+.detached-preview-area > .preview-pane > .markdown,
+.detached-preview-area > .svg-preview > img {
+  zoom: var(--detached-content-scale, 1);
+}
+.detached-preview-area > .svg-preview {
+  container-type: size;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: safe center;
+}
+.detached-preview-area > .svg-preview > img {
+  max-width: 100cqw;
+  max-height: 100cqh;
 }
 .file-editor .editor-toolbar {
   flex-wrap: wrap;

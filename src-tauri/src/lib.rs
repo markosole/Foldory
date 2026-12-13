@@ -682,7 +682,6 @@ pub fn run() {
         file_windows::file_window_info,
         file_windows::file_window_ready,
         file_windows::file_window_close,
-        file_windows::file_window_zoom,
         file_windows::file_window_return,
         file_windows::file_window_returned,
         file_windows::file_window_count,

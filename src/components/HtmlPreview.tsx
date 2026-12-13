@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useState } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useState } from "react";
 import {
   defaultTreeAdapter as tree,
   html,
@@ -260,16 +260,44 @@ export default function HtmlPreview({
   projectId,
   path,
   refreshVersion,
+  scale,
+  onZoomKey,
+  onZoomWheel,
 }: {
   content: string;
   projectId: string;
   path: string;
   refreshVersion: number;
+  scale?: number;
+  onZoomKey?: (event: KeyboardEvent) => void;
+  onZoomWheel?: (event: WheelEvent) => void;
 }) {
   const deferredContent = useDeferredValue(content);
   const [markup, setMarkup] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [assetRefresh, setAssetRefresh] = useState(0);
+  const [frameDocument, setFrameDocument] = useState<Document | null>(null);
+  useLayoutEffect(() => {
+    if (frameDocument && scale !== undefined) {
+      frameDocument.documentElement.style.setProperty(
+        "zoom",
+        String(scale),
+        "important",
+      );
+    }
+  }, [frameDocument, scale]);
+  useEffect(() => {
+    if (!frameDocument || !onZoomKey || !onZoomWheel) return;
+    frameDocument.addEventListener("keydown", onZoomKey, true);
+    frameDocument.addEventListener("wheel", onZoomWheel, {
+      capture: true,
+      passive: false,
+    });
+    return () => {
+      frameDocument.removeEventListener("keydown", onZoomKey, true);
+      frameDocument.removeEventListener("wheel", onZoomWheel, true);
+    };
+  }, [frameDocument, onZoomKey, onZoomWheel]);
   useEffect(() => {
     if (!sharedFileDocuments) return;
     const timer = window.setInterval(
@@ -312,10 +340,23 @@ export default function HtmlPreview({
   return (
     <iframe
       className="html-preview"
-      sandbox=""
+      // The parent handles input and scaling. The preview has no script permission.
+      sandbox={scale === undefined ? "" : "allow-same-origin"}
       referrerPolicy="no-referrer"
       srcDoc={markup}
       title={`HTML preview for ${path}`}
+      onLoad={
+        scale === undefined
+          ? undefined
+          : ({ currentTarget }) => {
+              const document = currentTarget.contentDocument;
+              setFrameDocument(
+                document?.URL.split("#")[0] === "about:srcdoc"
+                  ? document
+                  : null,
+              );
+            }
+      }
     />
   );
 }

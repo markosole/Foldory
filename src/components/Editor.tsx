@@ -40,6 +40,7 @@ import { projectAssetPath } from "../previewAssets";
 import MarkdownCodeBlock from "./MarkdownCodeBlock";
 import FileTypeIcon from "./FileTypeIcon";
 import { WindowFileIcon } from "./FileActionIcons";
+import AppSelect from "./AppSelect";
 import {
   sharedFileDocuments,
   type FileViewOptions,
@@ -50,6 +51,10 @@ import { messageOf } from "../utils";
 import "./workspace.css";
 const CodeSurface = lazy(() => import("./CodeSurface"));
 const HtmlPreview = lazy(() => import("./HtmlPreview"));
+const previewLayouts = [
+  { value: "boxed", label: "Boxed" },
+  { value: "full", label: "Full width" },
+];
 
 function SvgPreview({ path, content }: { path: string; content: string }) {
   const url = useMemo(
@@ -83,6 +88,13 @@ interface Props {
   refreshVersion?: number;
   preferences?: FileSettings;
   fileWindow?: FileWindowInfo;
+  windowView?: {
+    scale: number;
+    previewLayout?: FileSettings["previewLayout"];
+    onPreviewLayoutChange: (layout: FileSettings["previewLayout"]) => void;
+    onZoomKey: (event: KeyboardEvent) => void;
+    onZoomWheel: (event: WheelEvent) => void;
+  };
   windowActions?: React.ReactNode;
   onAvailability?: (available: boolean) => void;
   onViewOptions?: (options: FileViewOptions) => void;
@@ -266,6 +278,7 @@ export default function Editor({
   refreshVersion = 0,
   preferences,
   fileWindow,
+  windowView,
   windowActions,
   onAvailability,
   onViewOptions,
@@ -295,6 +308,7 @@ export default function Editor({
   const isHtml = fileKind === "html";
   const isSvg = fileKind === "svg";
   const canPreview = fileKind !== undefined;
+  const previewLayout = windowView?.previewLayout ?? config.previewLayout;
   const defaultSetting = FILE_VIEW_DEFAULTS.find(
     ({ kind }) => kind === fileKind,
   );
@@ -702,6 +716,39 @@ export default function Editor({
       </div>
     );
 
+  const preview = isMarkdown ? (
+    <div
+      className={`preview-pane file-preview${windowView ? "" : ` preview-${previewLayout}`}`}
+      ref={previewScroll}
+      tabIndex={0}
+      aria-label="File preview"
+    >
+      <Markdown
+        file={previewFile}
+        content={
+          activeContent ||
+          "*This document is empty. Switch to Edit to start writing.*"
+        }
+      />
+    </div>
+  ) : isHtml ? (
+    <Suspense
+      fallback={
+        <div className="workspace-loading html-preview">Loading preview…</div>
+      }
+    >
+      <HtmlPreview
+        content={activeContent}
+        {...{ projectId, path, refreshVersion }}
+        scale={windowView?.scale}
+        onZoomKey={windowView?.onZoomKey}
+        onZoomWheel={windowView?.onZoomWheel}
+      />
+    </Suspense>
+  ) : isSvg ? (
+    <SvgPreview path={path} content={activeContent} />
+  ) : null;
+
   return (
     <section
       ref={editorRoot}
@@ -709,10 +756,11 @@ export default function Editor({
       aria-label={`Editor for ${path}`}
       style={
         {
-          "--editor-font-size": `${zoom.editor}px`,
+          "--editor-font-size": `${zoom.editor * (windowView?.scale ?? 1)}px`,
           "--preview-font-size": `${zoom.preview}px`,
           "--preview-width": `${config.previewWidth}px`,
           "--preview-padding": `${config.fullWidthPadding}px`,
+          "--detached-content-scale": windowView?.scale,
         } as CSSProperties
       }
       onPointerDownCapture={(event) => {
@@ -793,6 +841,21 @@ export default function Editor({
               </button>
             ))}
           </div>
+        )}
+        {canPreview && windowView && (
+          <AppSelect
+            compact
+            className="detached-preview-layout"
+            aria-label="Preview width"
+            title="Preview width"
+            value={previewLayout}
+            options={previewLayouts}
+            onChange={(value) =>
+              windowView.onPreviewLayoutChange(
+                value === "full" ? "full" : "boxed",
+              )
+            }
+          />
         )}
         {onShowWindow && (
           <button
@@ -943,39 +1006,15 @@ export default function Editor({
             </Suspense>
           </div>
         )}
-        {isMarkdown && mode !== "edit" && (
-          <div
-            className={`preview-pane file-preview preview-${config.previewLayout}`}
-            ref={previewScroll}
-            tabIndex={0}
-            aria-label="File preview"
-          >
-            <Markdown
-              file={previewFile}
-              content={
-                activeContent ||
-                "*This document is empty. Switch to Edit to start writing.*"
-              }
-            />
-          </div>
-        )}
-        {isHtml && mode !== "edit" && (
-          <Suspense
-            fallback={
-              <div className="workspace-loading html-preview">
-                Loading preview…
-              </div>
-            }
-          >
-            <HtmlPreview
-              content={activeContent}
-              {...{ projectId, path, refreshVersion }}
-            />
-          </Suspense>
-        )}
-        {isSvg && mode !== "edit" && (
-          <SvgPreview path={path} content={activeContent} />
-        )}
+        {mode !== "edit" &&
+          preview &&
+          (windowView ? (
+            <div className={`detached-preview preview-${previewLayout}`}>
+              <div className="detached-preview-area">{preview}</div>
+            </div>
+          ) : (
+            preview
+          ))}
       </div>
       <footer className="editor-footer">
         {fileWindow && (

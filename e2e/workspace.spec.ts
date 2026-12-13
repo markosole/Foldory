@@ -676,6 +676,186 @@ const sidebarProject = (page: Page) =>
     .locator("#all-projects-list")
     .getByRole("button", { name: "Fixture Project", exact: true });
 
+async function openFileWindowFixture(
+  page: Page,
+  path: string,
+  content: string,
+) {
+  await page.addInitScript(
+    ({ path, content }) => {
+      const identity = { label: "file-window-fixture" };
+      Object.assign(window, {
+        isTauri: true,
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: identity, currentWebview: identity },
+          transformCallback: () => 1,
+          invoke: async (command: string) => {
+            if (command.startsWith("plugin:")) return 1;
+            if (command === "file_window_info")
+              return {
+                projectId: "fixture",
+                path,
+                projectName: "Fixture Project",
+                color: "#83a9ff",
+                projectAvailable: true,
+                preferences: {
+                  previewLayout: "boxed",
+                  previewWidth: 480,
+                  fullWidthPadding: 42,
+                  editorFontSize: 14,
+                },
+                options: { mode: "split" },
+              };
+            if (
+              command === "file_document_join" ||
+              command === "file_document_snapshot"
+            )
+              return {
+                documentId: "doc",
+                version: 0,
+                sequence: 0,
+                content,
+                revision: "fixture",
+                dirty: false,
+                error: "",
+                unavailable: false,
+                conflictRevision: null,
+                recovery: null,
+                draftError: false,
+              };
+            if (
+              command === "file_window_ready" ||
+              command === "file_document_leave"
+            )
+              return null;
+            throw new Error(`Unexpected file-window command: ${command}`);
+          },
+        },
+      });
+    },
+    { path, content },
+  );
+  await page.goto("/");
+}
+
+test("file-window zoom scales only content and the preview width uses local settings", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await openFileWindowFixture(
+    page,
+    "index.html",
+    '<h1>HTML preview</h1><div style="height:1800px"></div>',
+  );
+  const editor = page.locator(".cm-editor");
+  const toolbar = page.locator(".editor-toolbar");
+  const statusBar = page.locator(".editor-footer");
+  const iframe = page.locator("iframe.html-preview");
+  const preview = iframe.contentFrame();
+  const zoom = page.getByRole("group", { name: "Content zoom" });
+  const layout = page.getByRole("combobox", { name: "Preview width" });
+
+  await expect(
+    preview.getByRole("heading", { name: "HTML preview" }),
+  ).toBeVisible();
+  await expect(iframe).toHaveAttribute("sandbox", "allow-same-origin");
+  await expect(layout).toHaveText("Boxed");
+  await expect(iframe).toHaveCSS("width", "480px");
+  await expect(editor).toHaveCSS("font-size", "14px");
+  const toolbarSize = await toolbar.boundingBox();
+  const statusBarSize = await statusBar.boundingBox();
+
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect(zoom).toContainText("110%");
+  await expect(editor).toHaveCSS("font-size", "15.4px");
+  await expect(preview.locator("html")).toHaveCSS("zoom", "1.1");
+  await preview.getByRole("heading", { name: "HTML preview" }).hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect(zoom).toContainText("120%");
+  await expect(preview.locator("html")).toHaveCSS("zoom", "1.2");
+  await editor.hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 120);
+  await page.keyboard.up("Control");
+  await expect(zoom).toContainText("110%");
+  expect(await toolbar.boundingBox()).toEqual(toolbarSize);
+  expect(await statusBar.boundingBox()).toEqual(statusBarSize);
+
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await layout.click();
+  await page.getByRole("option", { name: "Full width" }).click();
+  await expect(layout).toHaveText("Full width");
+  await expect(iframe).toHaveCSS("width", "1116px");
+  await expect(page.locator(".detached-preview")).toHaveCSS(
+    "padding-inline",
+    "42px",
+  );
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(layout).toHaveText("Full width");
+  await expect(preview.locator("html")).toHaveCSS("zoom", "1.1");
+  await layout.click();
+  await page.getByRole("option", { name: "Boxed" }).click();
+  await expect(iframe).toHaveCSS("width", "480px");
+  await preview.getByRole("heading").hover();
+  await page.mouse.wheel(0, 120);
+  await expect
+    .poll(() =>
+      preview
+        .locator("html")
+        .evaluate((root) => root.ownerDocument.defaultView?.scrollY ?? 0),
+    )
+    .toBeGreaterThan(0);
+  await expect(zoom).toContainText("110%");
+  await zoom.getByRole("button", { name: "Reset content zoom (110%)" }).click();
+  await expect(preview.locator("html")).toHaveCSS("zoom", "1");
+});
+
+test("detached Markdown and SVG previews use independent layouts and content zoom", async ({
+  page,
+  context,
+}) => {
+  await openFileWindowFixture(page, "notes.md", "# Markdown preview");
+  const secondWindow = await context.newPage();
+  await openFileWindowFixture(
+    secondWindow,
+    "drawing.svg",
+    '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><rect width="600" height="300" /></svg>',
+  );
+  const heading = page.getByRole("heading", { name: "Markdown preview" });
+  const graphic = secondWindow.getByRole("img", { name: "drawing.svg" });
+  await expect(heading).toBeVisible();
+  await expect(graphic).toBeVisible();
+  const initialHeadingHeight = (await heading.boundingBox())!.height;
+  const initialGraphicWidth = (await graphic.boundingBox())!.width;
+
+  await page.getByRole("combobox", { name: "Preview width" }).click();
+  await page.getByRole("option", { name: "Full width" }).click();
+  await expect(page.locator(".detached-preview")).toHaveCSS(
+    "padding-inline",
+    "42px",
+  );
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  expect((await heading.boundingBox())!.height).toBeGreaterThan(
+    initialHeadingHeight,
+  );
+  await expect(
+    secondWindow.getByRole("combobox", { name: "Preview width" }),
+  ).toHaveText("Boxed");
+  await expect(
+    secondWindow.getByRole("group", { name: "Content zoom" }),
+  ).toContainText("100%");
+  await secondWindow
+    .getByRole("button", { name: "Zoom in", exact: true })
+    .click();
+  expect((await graphic.boundingBox())!.width).toBeGreaterThan(
+    initialGraphicWidth,
+  );
+});
+
 test("showing a file window keeps its tab open and pinning orders the project’s tabs", async ({
   page,
 }) => {

@@ -115,7 +115,7 @@ npm run tauri build
 npm run privacy:check
 Get-FileHash -Algorithm SHA256 `
   src-tauri/target/release/foldory.exe, `
-  src-tauri/target/release/bundle/nsis/Foldory_1.2.2_x64-setup.exe
+  src-tauri/target/release/bundle/nsis/Foldory_1.2.3_x64-setup.exe
 ```
 
 The release executable is written to `src-tauri/target/release/foldory.exe`, and the NSIS installer is written to `src-tauri/target/release/bundle/nsis/`.

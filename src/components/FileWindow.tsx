@@ -7,6 +7,7 @@ import {
   type FileWindowInfo,
 } from "../fileWindows";
 import { beforeNavigate } from "../navigation";
+import type { FileSettings } from "../types";
 import { messageOf } from "../utils";
 import ContextMenus from "./ContextMenus";
 import Editor from "./Editor";
@@ -15,11 +16,13 @@ export default function FileWindow() {
   const [info, setInfo] = useState<FileWindowInfo>();
   const [error, setError] = useState("");
   const [zoom, setZoom] = useState(100);
+  const [previewLayout, setPreviewLayout] =
+    useState<FileSettings["previewLayout"]>();
   const [returning, setReturning] = useState(false);
   const closing = useRef(false);
   const ready = useRef(false);
   const returningTimer = useRef<number | undefined>(undefined);
-  const zoomRef = useRef(100);
+  const wheelGesture = useRef({ delta: 0, timestamp: 0 });
   const bodyRef = useRef<HTMLElement | null>(null);
   const flushRequest = useRef<string | null>(null);
 
@@ -153,21 +156,13 @@ export default function FileWindow() {
   }, [close, reveal]);
 
   const resize = useCallback((step: number) => {
-    const previous = zoomRef.current;
-    const percent = step ? Math.min(175, Math.max(75, previous + step)) : 100;
-    zoomRef.current = percent;
-    setZoom(percent);
-    void fileWindows.zoom(percent).catch((cause) => {
-      if (zoomRef.current === percent) {
-        zoomRef.current = previous;
-        setZoom(previous);
-      }
-      setError(messageOf(cause));
-    });
+    setZoom((current) =>
+      step ? Math.min(175, Math.max(75, current + step)) : 100,
+    );
   }, []);
 
-  useEffect(() => {
-    function key(event: KeyboardEvent) {
+  const zoomByKey = useCallback(
+    (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const step =
         event.key === "0"
@@ -180,8 +175,38 @@ export default function FileWindow() {
       if (step === undefined) return;
       event.preventDefault();
       resize(step);
-    }
-    window.addEventListener("keydown", key, true);
+    },
+    [resize],
+  );
+
+  const zoomByWheel = useCallback(
+    (event: WheelEvent) => {
+      if (!event.ctrlKey || event.deltaY === 0) return;
+      event.preventDefault();
+      const direction = Math.sign(event.deltaY);
+      const gesture = wheelGesture.current;
+      if (
+        event.timeStamp - gesture.timestamp > 180 ||
+        direction !== Math.sign(gesture.delta)
+      ) {
+        gesture.delta = 0;
+      }
+      gesture.timestamp = event.timeStamp;
+      // Combine small trackpad events while keeping each mouse notch one step.
+      gesture.delta += event.deltaMode ? direction * 64 : event.deltaY;
+      if (Math.abs(gesture.delta) < 64) return;
+      gesture.delta = 0;
+      resize(-direction * 10);
+    },
+    [resize],
+  );
+
+  useEffect(() => {
+    window.addEventListener("keydown", zoomByKey, true);
+    window.addEventListener("wheel", zoomByWheel, {
+      capture: true,
+      passive: false,
+    });
     let disposed = false;
     let cleanup: (() => void) | undefined;
     void listenToFileWindow<number>("file-window-zoom-step", ({ payload }) =>
@@ -195,9 +220,10 @@ export default function FileWindow() {
     return () => {
       disposed = true;
       cleanup?.();
-      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keydown", zoomByKey, true);
+      window.removeEventListener("wheel", zoomByWheel, true);
     };
-  }, [resize]);
+  }, [resize, zoomByKey, zoomByWheel]);
 
   async function returnToMain() {
     if (returning) return;
@@ -239,6 +265,13 @@ export default function FileWindow() {
             path={info.path}
             preferences={info.preferences}
             fileWindow={info}
+            windowView={{
+              scale: zoom / 100,
+              previewLayout,
+              onPreviewLayoutChange: setPreviewLayout,
+              onZoomKey: zoomByKey,
+              onZoomWheel: zoomByWheel,
+            }}
             onError={setError}
             onAvailability={reveal}
             windowActions={
@@ -246,13 +279,13 @@ export default function FileWindow() {
                 <div
                   className="file-zoom-controls detached-window-zoom"
                   role="group"
-                  aria-label="Window zoom"
+                  aria-label="Content zoom"
                 >
                   <button
                     type="button"
                     className="icon-button small"
                     aria-label="Zoom out"
-                    title="Zoom out (Ctrl+−)"
+                    title="Zoom out (Ctrl+− or Ctrl+scroll down)"
                     disabled={zoom <= 75}
                     onClick={() => resize(-10)}
                   >
@@ -261,8 +294,8 @@ export default function FileWindow() {
                   <button
                     type="button"
                     className="icon-button small zoom-percentage"
-                    aria-label={`Reset window zoom (${zoom}%)`}
-                    title="Reset window zoom (Ctrl+0)"
+                    aria-label={`Reset content zoom (${zoom}%)`}
+                    title="Reset content zoom (Ctrl+0)"
                     onClick={() => resize(0)}
                   >
                     {zoom}%
@@ -271,7 +304,7 @@ export default function FileWindow() {
                     type="button"
                     className="icon-button small"
                     aria-label="Zoom in"
-                    title="Zoom in (Ctrl++)"
+                    title="Zoom in (Ctrl++ or Ctrl+scroll up)"
                     disabled={zoom >= 175}
                     onClick={() => resize(10)}
                   >
