@@ -478,6 +478,40 @@
 .tool-form > p {
   margin: -5px 0 19px;
 }
+.file-rule {
+  border: 0;
+  min-width: 0;
+  margin: 0 0 18px;
+  padding: 0;
+}
+.file-rule legend {
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+.file-rule-locations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 10px 0 14px;
+}
+.file-rule-locations label,
+.file-rule-folders {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #b7c5c6;
+  cursor: pointer;
+}
+.file-rule-folders {
+  margin: 0 0 18px;
+}
+.file-rule-locations input,
+.file-rule-folders input {
+  accent-color: #9dc9af;
+  margin: 0;
+}
 .settings-success {
   display: flex;
   gap: 9px;

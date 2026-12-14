@@ -1,0 +1,34 @@
+{
+  "notepad": {
+    "extensions": [
+      "txt",
+      "md",
+      "log",
+      "csv",
+      "tsv",
+      "ini",
+      "cfg",
+      "conf",
+      "json",
+      "toml",
+      "xml",
+      "yaml",
+      "yml",
+      "html",
+      "css",
+      "js",
+      "ts",
+      "py",
+      "rs",
+      "sql",
+      "ps1",
+      "bat",
+      "cmd"
+    ],
+    "locations": ["explorer", "tabs", "search"]
+  },
+  "batch": {
+    "extensions": ["bat", "cmd"],
+    "locations": ["explorer", "tabs", "search"]
+  }
+}

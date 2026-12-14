@@ -62,7 +62,16 @@ pub struct Tool {
     pub name: String,
     pub executable: String,
     pub args: Vec<String>,
+    #[serde(default = "folders_enabled")]
+    pub folders: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<crate::file_tools::FileRule>,
 }
+
+fn folders_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EndpointProvider {
@@ -155,6 +164,7 @@ pub struct SupportedToolSettings {
 pub struct SupportedTools {
     pub cursor: SupportedToolSettings,
     pub claude: SupportedToolSettings,
+    pub grok: SupportedToolSettings,
     pub codex: SupportedToolSettings,
 }
 
@@ -167,6 +177,7 @@ impl Default for SupportedTools {
                 cli: false,
             },
             claude: SupportedToolSettings::default(),
+            grok: SupportedToolSettings::default(),
             codex: SupportedToolSettings::default(),
         }
     }
@@ -177,6 +188,7 @@ impl SupportedTools {
         match id {
             "cursor" => Some(&self.cursor),
             "claude" => Some(&self.claude),
+            "grok" => Some(&self.grok),
             "codex" => Some(&self.codex),
             _ => None,
         }
@@ -193,6 +205,8 @@ pub struct Settings {
     #[serde(default)]
     pub files: FileSettings,
     pub tools: Vec<Tool>,
+    #[serde(default)]
+    pub open_with: crate::file_tools::Builtins,
     #[serde(default)]
     pub supported_tools: SupportedTools,
     pub ai_base_url: String,
@@ -217,6 +231,7 @@ impl Default for Settings {
             default_template_id: String::new(),
             files: FileSettings::default(),
             tools: vec![],
+            open_with: crate::file_tools::Builtins::default(),
             supported_tools: SupportedTools::default(),
             ai_base_url: "http://127.0.0.1:1234/v1".into(),
             ai_model: String::new(),
@@ -519,11 +534,25 @@ pub struct ProjectIndexStats {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GitRepositories {
+    pub paths: Vec<String>,
+    pub partial: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitChange {
+    pub status: String,
+    pub path: String,
+    pub previous_path: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GitCommit {
     pub hash: String,
     pub author: String,
     pub date: String,
     pub subject: String,
+    pub message: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -531,7 +560,9 @@ pub struct GitInfo {
     pub available: bool,
     pub is_repo: bool,
     pub branch: String,
-    pub changes: Vec<String>,
+    pub branches: Vec<String>,
+    pub branches_limited: bool,
+    pub changes: Vec<GitChange>,
     pub commits: Vec<GitCommit>,
     pub message: String,
 }

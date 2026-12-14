@@ -171,6 +171,7 @@ function FileTreeNode({
       >
         <button
           className="file-entry-open"
+          aria-haspopup="menu"
           title={`${entry.path}${entry.directory ? "" : ` · ${size}`}${entry.aiExcluded ? ` · Excluded from Assistant by default${entry.aiExclusionReason ? `: ${entry.aiExclusionReason}` : ""}` : ""}`}
           aria-pressed={multiSelected}
           onClick={(event) => {

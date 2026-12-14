@@ -10,7 +10,7 @@ import {
   isEndpointProvider,
 } from "./aiProviders";
 
-export type CloudProvider = "codex" | "cursor" | "claude";
+export type CloudProvider = "codex" | "cursor" | "grok" | "claude";
 export type Provider = EndpointProvider | CloudProvider;
 export type AiMode =
   "inspector" | "assistant" | "globalAssistant" | "wordParser";
@@ -18,17 +18,19 @@ export type ModelChoice = {
   provider: Exclude<Provider, "claude">;
   model: string | null;
 };
-export type AiModel = { id: string; label: string };
+export type AiModel = { id: string; label: string; images?: boolean };
 
 type Preferences = {
   preferredLocalModels: string[];
   preferredModels?: Partial<Record<EndpointProvider, string[]>>;
   selections: Partial<Record<AiMode, ModelChoice>>;
 };
-type Catalog = {
-  connection: "ready" | "signIn" | "missing" | "setup" | "unavailable";
+export type Catalog = {
+  connection:
+    "ready" | "signIn" | "missing" | "setup" | "unavailable" | "disconnected";
   models: AiModel[];
   detail: string | null;
+  images?: boolean;
 };
 type CatalogState = { pending: boolean; result?: Catalog };
 
@@ -66,6 +68,7 @@ export const providerLabels = {
   custom: "Custom",
   codex: "ChatGPT Codex",
   cursor: "Cursor",
+  grok: "Grok",
   claude: "Claude Code",
 } satisfies Record<Provider, string>;
 
@@ -240,6 +243,7 @@ export function useModelChoice(mode: AiMode, settings: Settings) {
   const mistral = useEndpointCatalog(settings, "mistral");
   const codex = useCatalog("codex");
   const cursor = useCatalog("cursor");
+  const grok = useCatalog("grok");
   const choices = {
     local,
     unsloth,
@@ -253,6 +257,7 @@ export function useModelChoice(mode: AiMode, settings: Settings) {
     mistral,
     codex,
     cursor,
+    grok,
   };
   const choice = prefs.value.selections[mode] ?? defaultChoice;
   const ready =

@@ -27,6 +27,12 @@ import {
 import { api } from "../api";
 import { endpointSettings, withNormalizedEndpoints } from "../ai";
 import SupportedLaunchers from "./SupportedLaunchers";
+import {
+  BuiltinFileTools,
+  CustomFileTool,
+  saveOptions,
+  toolOptions,
+} from "./FileToolSettings";
 import { version } from "../../package.json";
 import type {
   Settings as AppSettings,
@@ -97,6 +103,7 @@ export default function Settings({
   const [executable, setExecutable] = useState("");
   const [args, setArgs] = useState('["{{project}}"]');
   const [editingTool, setEditingTool] = useState(false);
+  const [options, setOptions] = useState(() => toolOptions());
   const templateInitialised = useRef(false);
   const templateBaseline = useRef("");
   const toolBaseline = useRef("");
@@ -183,7 +190,12 @@ export default function Settings({
       directories,
       files,
     });
-    const currentTool = JSON.stringify({ name: toolName, executable, args });
+    const currentTool = JSON.stringify({
+      name: toolName,
+      executable,
+      args,
+      options,
+    });
     const dirty =
       JSON.stringify(config) !== persistedConfig ||
       (!!templateBaseline.current &&
@@ -221,6 +233,7 @@ export default function Settings({
     toolName,
     executable,
     args,
+    options,
     dialog,
   ]);
 
@@ -307,10 +320,13 @@ export default function Settings({
     const name = tool?.name || "";
     const exec = tool?.executable || "";
     const toolArgs = JSON.stringify(tool?.args || ["{{project}}"], null, 2);
+    const initialOptions = toolOptions(tool);
+    setOptions(initialOptions);
     toolBaseline.current = JSON.stringify({
       name,
       executable: exec,
       args: toolArgs,
+      options: initialOptions,
     });
     setToolId(tool?.id || "");
     setToolName(name);
@@ -321,7 +337,11 @@ export default function Settings({
   async function saveTool(event: React.FormEvent) {
     event.preventDefault();
     await action(async () => {
-      const parsed: unknown = JSON.parse(args);
+      const parsed: unknown = options.folders
+        ? JSON.parse(args)
+        : (config.tools.find((item) => item.id === toolId)?.args ?? [
+            "{{project}}",
+          ]);
       if (
         !Array.isArray(parsed) ||
         !parsed.every((arg) => typeof arg === "string")
@@ -334,6 +354,7 @@ export default function Settings({
         name: toolName.trim(),
         executable: executable.trim(),
         args: parsed,
+        ...saveOptions(options),
       };
       const next = {
         ...config,
@@ -342,7 +363,7 @@ export default function Settings({
       await api.saveSettings(next);
       setEditingTool(false);
       await onRefresh();
-    }, "Tool saved. Find it in the project’s more-tools menu.");
+    }, "Tool saved.");
   }
   async function saveConfig(event: React.FormEvent) {
     event.preventDefault();
@@ -811,6 +832,12 @@ export default function Settings({
                 Open folders, terminals, and files with Windows tools.
               </p>
             </section>
+            <BuiltinFileTools
+              value={config.openWith}
+              onChange={(openWith) => setConfig({ ...config, openWith })}
+              onSave={saveConfig}
+              busy={busy}
+            />
             <SupportedLaunchers
               settings={config}
               busy={busy}
@@ -843,6 +870,11 @@ export default function Settings({
                       <div>
                         <strong>{tool.name}</strong>
                         <code>{tool.executable}</code>
+                        {tool.file && (
+                          <code>
+                            Open with · {tool.file.extensions.join(", ")}
+                          </code>
+                        )}
                       </div>
                       <button
                         className="button small"
@@ -903,6 +935,7 @@ export default function Settings({
                 <label className="field">
                   Display name
                   <input
+                    autoFocus
                     value={toolName}
                     onChange={(event) => setToolName(event.target.value)}
                     placeholder="Visual Studio Code"
@@ -918,26 +951,24 @@ export default function Settings({
                     required
                   />
                 </label>
-                <label className="field">
-                  Arguments
-                  <span className="settings-help">
-                    JSON array of strings. {"{{project}}"} expands to the full
-                    project path as one argument.
-                  </span>
-                  <textarea
-                    className="json-input"
-                    value={args}
-                    onChange={(event) => setArgs(event.target.value)}
-                    rows={4}
-                    spellCheck={false}
-                    required
-                  />
-                </label>
-                <p className="settings-help">
-                  Working directory is always the selected project. Shell
-                  operators such as &gt; and &amp;&amp; are ordinary arguments;
-                  use a dedicated script executable when needed.
-                </p>
+                <CustomFileTool options={options} onChange={setOptions} />
+                {options.folders && (
+                  <label className="field">
+                    Folder arguments
+                    <span className="settings-help">
+                      JSON array of strings. {"{{project}}"} expands to the
+                      selected directory, which is also the working directory.
+                    </span>
+                    <textarea
+                      className="json-input"
+                      value={args}
+                      onChange={(event) => setArgs(event.target.value)}
+                      rows={4}
+                      spellCheck={false}
+                      required
+                    />
+                  </label>
+                )}
                 <button className="button primary" disabled={busy}>
                   <Save size={15} />
                   Save tool

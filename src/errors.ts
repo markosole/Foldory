@@ -415,7 +415,7 @@ export class AppError extends Error implements AppErrorDescriptor {
     ) {
       descriptor.message = technicalDetails.split("\n")[0];
       descriptor.action =
-        "Open Settings → AI connection → Cursor and use Test connection. Sign in again if requested. In the Inspector or Assistant, select Cursor first, then Auto (recommended) or another available model.";
+        "Open Settings → AI connection → Cursor and use Test connection. Choose Reauthenticate if requested. In the Inspector or Assistant, select Cursor first, then Auto (recommended) or another available model.";
     }
     if (code === "unknown") {
       const context = operationContext(operation);
@@ -457,6 +457,16 @@ export class AppError extends Error implements AppErrorDescriptor {
         descriptor.title = "Assistant request failed";
         descriptor.message = "The Assistant could not complete this request.";
       }
+    }
+    if (
+      /^(The endpoint rejected the image request|Paste a valid PNG|Paste up to four images|Choose a model with image input)/.test(
+        technicalDetails,
+      )
+    ) {
+      descriptor.title = "Image could not be sent";
+      descriptor.message = technicalDetails.split("\n")[0];
+      descriptor.action =
+        "Check your model’s image support. Use PNG, JPEG or WebP files up to 5 MiB combined.";
     }
     super(descriptor.message);
     this.name = "AppError";

@@ -12,6 +12,7 @@ import type {
   FileEntry,
   FileExamination,
   GitInfo,
+  GitRepositories,
   IndexStatus,
   IndexSettings,
   ProjectIndexStats,
@@ -213,7 +214,16 @@ export const api = {
   openExternalUrl: (url: string) => call<void>("open_external_url", { url }),
   launchTool: (projectId: string, toolId: string, path: string | null = null) =>
     call<void>("launch_tool", { projectId, toolId, path }),
-  gitInfo: (projectId: string) => call<GitInfo>("git_info", { projectId }),
+  openWith: (
+    projectId: string,
+    path: string,
+    location: import("./types").FileToolLocation,
+    toolId: string,
+  ) => call<void>("open_with", { projectId, path, location, toolId }),
+  gitRepositories: (projectId: string) =>
+    call<GitRepositories>("git_repositories", { projectId }),
+  gitInfo: (projectId: string, path = "", historyRef?: string) =>
+    call<GitInfo>("git_info", { projectId, path, historyRef }),
   saveAiKey: (provider: EndpointProvider, key: string) =>
     call<void>("save_ai_key", { provider, key }),
   listChats: (projectId: string | null) =>
@@ -241,6 +251,7 @@ export const api = {
     includeOverview: boolean,
     sourceIds: string[] = [],
     scopeProjectIds: string[] = [],
+    images: string[] = [],
   ) =>
     call<ChatThread>("send_chat_message", {
       chatId,
@@ -249,6 +260,7 @@ export const api = {
       includeOverview,
       sourceIds,
       scopeProjectIds,
+      ...(images.length ? { images } : {}),
     }),
   stopChat: (chatId: string, projectId: string | null) =>
     call<ChatThread>("stop_chat", { chatId, projectId }),

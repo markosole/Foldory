@@ -154,6 +154,7 @@ export default function SupportedLaunchers({
                 id={`launcher-${tool.id}`}
               >
                 {(["desktop", "cli"] as const).map((mode) => {
+                  if (tool.id === "grok" && mode === "desktop") return null;
                   const label = mode === "desktop" ? "Desktop" : "CLI";
                   return (
                     <div className="supported-tool-option" key={mode}>

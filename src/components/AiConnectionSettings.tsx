@@ -571,6 +571,7 @@ export function CustomProvidersSettings({
 const instructions: Record<CloudProvider, string> = {
   codex: "https://learn.chatgpt.com/docs/cli",
   cursor: "https://cursor.com/docs/cli/overview",
+  grok: "https://docs.grok.com/build/overview",
   claude: "https://code.claude.com/docs/en/quickstart",
 };
 
@@ -582,17 +583,20 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
   const connection = result?.connection;
   const label = providerLabels[provider];
   const nativeOnly = provider === "claude";
+  const disconnected = connection === "disconnected";
   const missing = connection === "missing" || connection === "setup";
   const status =
     pending || !connection
       ? "Checking installation…"
       : connection === "ready"
         ? "Signed in"
-        : connection === "signIn"
-          ? "Installed · sign in required"
-          : missing
-            ? "CLI installation required"
-            : "Connection unavailable";
+        : disconnected
+          ? "Disconnected from Foldory"
+          : connection === "signIn"
+            ? "Installed · sign in required"
+            : missing
+              ? "CLI installation required"
+              : "Connection unavailable";
 
   async function run(task: () => Promise<unknown>) {
     setBusy(true);
@@ -608,7 +612,10 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
   }
 
   return (
-    <section className="settings-card card ai-provider-card">
+    <section
+      className="settings-card card ai-provider-card"
+      aria-label={`${label} subscription`}
+    >
       <div className="settings-card-heading">
         <div>
           <h3>
@@ -634,10 +641,18 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
           model.
         </p>
       )}
+      {provider === "grok" && (
+        <p className="settings-help">
+          Use this for the new Grok Build CLI. Foldory uses a separate sign-in
+          and requires a version supporting Agent Client Protocol (ACP). Test
+          connection sends a short prompt without project content.
+        </p>
+      )}
       {provider === "cursor" && (
         <details className="ai-provider-help">
           <summary>Connection setup & troubleshooting</summary>
           <ol>
+            <li>For the new Grok CLI, use the Grok card instead.</li>
             <li>Sign in here to connect Foldory's separate Cursor profile.</li>
             <li>
               In the Inspector or Assistant, choose{" "}
@@ -675,29 +690,32 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
         </>
       )}
       <div className="settings-form-actions">
-        {provider === "cursor" && !missing && connection && (
-          <button
-            type="button"
-            className="button small"
-            aria-label="Test Cursor connection"
-            disabled={busy || pending || connection !== "ready"}
-            onClick={() =>
-              void run(async () => {
-                setTestResult(
-                  await call<string>("test_ai_provider", { provider }),
-                );
-              })
-            }
-          >
-            {busy ? (
-              <LoaderCircle size={13} className="spin" />
-            ) : (
-              <Check size={13} />
-            )}
-            Test connection
-          </button>
-        )}
-        {missing && (
+        {(provider === "cursor" || provider === "grok") &&
+          !missing &&
+          connection &&
+          !disconnected && (
+            <button
+              type="button"
+              className="button small"
+              aria-label={`Test ${label} connection`}
+              disabled={busy || pending || connection !== "ready"}
+              onClick={() =>
+                void run(async () => {
+                  setTestResult(
+                    await call<string>("test_ai_provider", { provider }),
+                  );
+                })
+              }
+            >
+              {busy ? (
+                <LoaderCircle size={13} className="spin" />
+              ) : (
+                <Check size={13} />
+              )}
+              Test connection
+            </button>
+          )}
+        {(missing || disconnected) && (
           <button
             type="button"
             className="button"
@@ -709,7 +727,7 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
             <ExternalLink size={14} /> Installation instructions
           </button>
         )}
-        {!missing && connection && (connection !== "ready" || !nativeOnly) && (
+        {!missing && connection && (
           <button
             type="button"
             className="button"
@@ -725,10 +743,30 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
             }
           >
             {busy && <LoaderCircle size={14} className="spin" />}
-            {connection === "ready" ? "Sign in again" : "Sign in"}
+            {disconnected
+              ? "Reconnect"
+              : connection === "ready" || connection === "unavailable"
+                ? "Reauthenticate"
+                : "Sign in"}
           </button>
         )}
-        {nativeOnly && connection && !missing && (
+        {(connection === "ready" || connection === "unavailable") && (
+          <button
+            type="button"
+            className="button small"
+            disabled={busy || pending}
+            title="Block new requests in Foldory and leave CLI accounts signed in"
+            onClick={() =>
+              void run(async () => {
+                await call("disconnect_ai_provider", { provider });
+                await refresh();
+              })
+            }
+          >
+            Disconnect
+          </button>
+        )}
+        {nativeOnly && connection && !missing && !disconnected && (
           <button
             type="button"
             className="button"
@@ -761,12 +799,14 @@ export function SubscriptionProviders() {
     >
       <h3>Subscription providers</h3>
       <p className="settings-help">
-        Use your provider account to sign in. Codex and Cursor use separate
-        Foldory sign-ins.
+        Disconnect blocks new requests in Foldory. Running requests can finish
+        and CLI accounts stay signed in. Reauthenticate opens the provider’s
+        sign-in flow.
       </p>
       <div className="ai-provider-grid">
         <ProviderCard provider="codex" />
         <ProviderCard provider="cursor" />
+        <ProviderCard provider="grok" />
         <ProviderCard provider="claude" />
       </div>
     </section>

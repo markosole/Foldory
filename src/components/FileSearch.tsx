@@ -10,6 +10,8 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { api } from "../api";
+import { useContextMenu } from "./ContextMenus";
+import { openWithActions } from "./openWith";
 import type { Bootstrap, SearchResult } from "../types";
 import { messageOf, projectName, relativeTime } from "../utils";
 export default function FileSearch({
@@ -26,6 +28,7 @@ export default function FileSearch({
   onError: (message: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  const showMenu = useContextMenu();
   const [scope, setScope] = useState("");
   const [mode, setMode] = useState("filename");
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -204,6 +207,34 @@ export default function FileSearch({
               <button
                 className="search-result"
                 key={`${result.projectId}/${result.path}`}
+                aria-haspopup={!result.directory ? "menu" : undefined}
+                onContextMenu={(event) => {
+                  if (result.directory) return;
+                  showMenu(event, result.name, [
+                    {
+                      label: "Open file",
+                      icon: <FileCode2 size={14} />,
+                      run: () => onOpen(result),
+                    },
+                    ...openWithActions(
+                      data.settings,
+                      result.projectId,
+                      result.path,
+                      "search",
+                    ),
+                    {
+                      label: "Open containing folder",
+                      icon: <FolderOpen size={14} />,
+                      run: () =>
+                        onOpen({
+                          ...result,
+                          path: result.path.split("/").slice(0, -1).join("/"),
+                          directory: true,
+                          depth: Math.max(0, result.depth - 1),
+                        }),
+                    },
+                  ]);
+                }}
                 onClick={() => onOpen(result)}
               >
                 {result.directory ? (

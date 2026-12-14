@@ -1,0 +1,189 @@
+.git-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+  padding: clamp(14px, 4%, 34px);
+}
+.git-view .section-heading,
+.git-summary,
+.git-history-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.git-view h3,
+.git-summary span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: 13px;
+}
+.git-view svg {
+  flex-shrink: 0;
+}
+.git-view .muted,
+.git-summary span {
+  font-size: 11px;
+}
+.git-view .inline-error,
+.git-working {
+  margin: 16px 0 24px;
+}
+.git-working {
+  padding: 14px 16px;
+}
+.git-summary h3 svg,
+.git-summary span svg,
+.commit-row summary > svg:first-child {
+  color: #97c5ad;
+}
+.git-summary span {
+  color: #b4bdb8;
+}
+.git-view summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.git-view summary:hover {
+  background: var(--hover);
+}
+.git-toggle {
+  color: var(--muted);
+}
+.git-view details[open] > summary .git-toggle {
+  transform: rotate(90deg);
+}
+.git-changes {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.git-changes > summary {
+  font-weight: 500;
+}
+.git-changes summary,
+.git-change {
+  padding: 6px 4px;
+}
+.git-tree {
+  margin-left: 10px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+.git-tree summary svg:not(.git-toggle) {
+  color: var(--accent);
+}
+.git-change {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 24px;
+  --change: #dfc390;
+}
+.git-change[data-status="Deleted"],
+.git-change[data-status="Conflict"] {
+  --change: #eca89d;
+}
+.git-change[data-status="Untracked"],
+.git-change[data-status="Added"] {
+  --change: #97c5ad;
+}
+.git-change[data-status="Renamed"] {
+  --change: var(--accent);
+}
+.git-change span {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.git-change svg,
+.git-change code {
+  color: var(--change);
+}
+.git-change code {
+  margin-left: auto;
+  white-space: pre;
+}
+.git-history-header {
+  margin-bottom: 12px;
+}
+.git-history-header .app-select {
+  width: min(100%, 260px);
+}
+.commit-row {
+  border-bottom: 1px solid var(--border);
+}
+.commit-row summary {
+  gap: 12px;
+  padding: 13px 6px;
+}
+.commit-row summary span {
+  min-width: 0;
+  flex: 1;
+}
+.commit-row strong,
+.commit-row small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.commit-row strong {
+  font-weight: 500;
+  font-size: 12px;
+}
+.commit-row small {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 5px;
+}
+.commit-row code {
+  font-size: 11px;
+  color: #c9b797;
+  background: #2d3030;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+.commit-row p {
+  margin: 0 6px 12px 35px;
+  padding: 12px;
+  background: var(--surface);
+  border-radius: 5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  font-size: 12px;
+}
+@container (max-width: 420px) {
+  .git-working {
+    padding: 10px;
+  }
+  .git-tree {
+    margin-left: 3px;
+    padding-left: 3px;
+  }
+  .git-change {
+    padding-left: 5px;
+  }
+  .git-history-header .app-select {
+    width: 100%;
+  }
+  .commit-row summary {
+    gap: 6px;
+  }
+  .commit-row p {
+    margin-left: 6px;
+  }
+}

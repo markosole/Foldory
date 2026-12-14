@@ -33,6 +33,8 @@ vi.mock("../api", () => ({
 }));
 vi.mock("../ai", () => ({
   useModelChoice: () => ({
+    choice: { provider: "local", model: "test" },
+    choices: { local: { result: { models: [{ id: "test", images: true }] } } },
     ready: true,
     prefs: { saving: false, loaded: true },
     destination: "http://local.invalid/v1",
@@ -113,6 +115,61 @@ beforeEach(() => {
   ]);
 });
 afterEach(cleanup);
+
+it("previews pasted images, preserves them on failure and sends once on retry", async () => {
+  const user = userEvent.setup();
+  const scope = makeScope();
+  vi.mocked(scope.send).mockResolvedValueOnce(false);
+  render(<Assistant scope={scope} settings={settings} onError={vi.fn()} />);
+  const input = screen.getByRole("textbox", { name: "Your question" });
+  const image = new File(["pixel"], "capture.png", { type: "image/png" });
+  const paste = () =>
+    fireEvent.paste(input, { clipboardData: { files: [image] } });
+  await user.type(input, "Describe");
+  paste();
+  await user.click(
+    await screen.findByRole("button", { name: "Remove pasted image 1" }),
+  );
+  expect(screen.queryByAltText("Pasted image 1")).toBeNull();
+  paste();
+  await screen.findByAltText("Pasted image 1");
+  const send = screen.getByRole("button", { name: "Send question" });
+  await user.click(send);
+  expect(input).toHaveValue("Describe");
+  expect(scope.send).toHaveBeenCalledWith(
+    "Describe",
+    false,
+    [],
+    [],
+    ["data:image/png;base64,cGl4ZWw="],
+  );
+  await user.click(send);
+  await waitFor(() =>
+    expect(screen.queryByAltText("Pasted image 1")).toBeNull(),
+  );
+  expect(input).toHaveValue("");
+  expect(scope.send).toHaveBeenCalledTimes(2);
+});
+
+it("keeps ordinary paste and rejects unsupported clipboard formats", async () => {
+  const user = userEvent.setup();
+  render(
+    <Assistant scope={makeScope()} settings={settings} onError={vi.fn()} />,
+  );
+  const input = screen.getByRole("textbox", { name: "Your question" });
+  await user.click(input);
+  await user.paste("ordinary text");
+  expect(input).toHaveValue("ordinary text");
+  fireEvent.paste(input, {
+    clipboardData: {
+      files: [new File(["bad"], "file.svg", { type: "image/svg+xml" })],
+    },
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "PNG, JPEG or WebP",
+  );
+  expect(screen.queryByAltText("Pasted image 1")).toBeNull();
+});
 
 it("prepares explicit sources once, preserves draft while docking, and submits opaque source IDs", async () => {
   const user = userEvent.setup();

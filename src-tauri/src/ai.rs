@@ -31,6 +31,7 @@ pub(crate) enum Provider {
     Custom,
     Codex,
     Cursor,
+    Grok,
     Claude,
 }
 
@@ -49,6 +50,7 @@ impl Provider {
             Self::Custom => "Custom",
             Self::Codex => "ChatGPT Codex",
             Self::Cursor => "Cursor",
+            Self::Grok => "Grok",
             Self::Claude => "Claude Code",
         }
     }
@@ -67,7 +69,7 @@ impl Provider {
             Self::Groq => Some(EndpointProvider::Groq),
             Self::Mistral => Some(EndpointProvider::Mistral),
             Self::Custom => Some(EndpointProvider::Custom),
-            Self::Codex | Self::Cursor | Self::Claude => None,
+            Self::Codex | Self::Cursor | Self::Grok | Self::Claude => None,
         }
     }
 }
@@ -94,6 +96,19 @@ pub(crate) struct AiPreferences {
     preferred_local_models: Vec<String>,
     preferred_models: BTreeMap<Provider, Vec<String>>,
     selections: BTreeMap<AiMode, ModelChoice>,
+    disconnected: std::collections::BTreeSet<Provider>,
+}
+
+impl AiPreferences {
+    fn require_connected(&self, provider: Provider) -> Result<(), String> {
+        if self.disconnected.contains(&provider) {
+            return Err(format!(
+                "{} is disconnected. Reconnect in Settings → AI connection.",
+                provider.label()
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct AiState {
@@ -144,12 +159,24 @@ impl AiState {
         Ok(preferences)
     }
 
+    fn set_disconnected(&self, provider: Provider, disconnected: bool) -> Result<(), String> {
+        if provider.endpoint().is_some() {
+            return Err("Choose a subscription provider.".into());
+        }
+        self.update(|preferences| {
+            if disconnected {
+                preferences.disconnected.insert(provider);
+            } else {
+                preferences.disconnected.remove(&provider);
+            }
+        })?;
+        Ok(())
+    }
+
     pub fn request(&self, mut settings: Settings, mode: AiMode) -> Result<AiRequest, String> {
-        let choice = self
-            .preferences()?
-            .selections
-            .remove(&mode)
-            .unwrap_or_default();
+        let mut preferences = self.preferences()?;
+        let choice = preferences.selections.remove(&mode).unwrap_or_default();
+        preferences.require_connected(choice.provider)?;
         let target = match choice.provider {
             provider if provider.endpoint().is_some() => {
                 settings.normalize_ai_providers();
@@ -182,6 +209,12 @@ pub(crate) struct AiRequest {
 }
 
 impl AiRequest {
+    pub fn supports_images(&self) -> bool {
+        self.target
+            .as_ref()
+            .is_none_or(ai_cli::Target::supports_images)
+    }
+
     pub fn overview_preview(&self, messages: &[Value]) -> String {
         if self.target.is_some() {
             ai_cli::request_prompt(messages)
@@ -219,8 +252,13 @@ impl AiRequest {
                 assistant_completion(content, vec![], enable_actions)
             }
             None => {
-                integrations::complete_ai_with_actions(self.settings, messages, enable_actions)
-                    .await
+                integrations::complete_ai_with_actions(
+                    self.settings,
+                    messages,
+                    enable_actions,
+                    activity,
+                )
+                .await
             }
         }
     }
@@ -382,6 +420,8 @@ pub(crate) fn assistant_completion(
 pub(crate) struct AiModel {
     pub id: String,
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -389,6 +429,7 @@ pub(crate) struct AiModel {
 pub(crate) enum Connection {
     Ready,
     SignIn,
+    Disconnected,
     Missing,
     Setup,
     Unavailable,
@@ -399,6 +440,8 @@ pub(crate) struct Catalog {
     pub connection: Connection,
     pub models: Vec<AiModel>,
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
 }
 
 impl Catalog {
@@ -407,6 +450,7 @@ impl Catalog {
             connection,
             models: Vec::new(),
             detail: detail.into(),
+            images: None,
         }
     }
 }
@@ -483,6 +527,9 @@ pub(crate) async fn ai_provider_catalog(
     provider: Provider,
 ) -> Result<Catalog, String> {
     let Some(endpoint_provider) = provider.endpoint() else {
+        if state.ai.preferences()?.disconnected.contains(&provider) {
+            return Ok(Catalog::new(Connection::Disconnected, None));
+        }
         return Ok(ai_cli::catalog(provider, &state.ai.dir).await);
     };
     let settings = work(state.core.clone(), |core| core.settings()).await?;
@@ -505,10 +552,11 @@ pub(crate) async fn test_ai_provider(
     state: State<'_, NativeState>,
     provider: Provider,
 ) -> Result<String, String> {
-    if provider != Provider::Cursor {
-        return Err("Connection testing is available for Cursor.".into());
+    if !matches!(provider, Provider::Cursor | Provider::Grok) {
+        return Err("Connection testing is available for Cursor and Grok.".into());
     }
-    let target = ai_cli::Target::detect(provider, &state.ai.dir, Some("auto".into()))?;
+    state.ai.preferences()?.require_connected(provider)?;
+    let target = ai_cli::Target::detect(provider, &state.ai.dir, None)?;
     target
         .complete(
             vec![serde_json::json!({
@@ -519,7 +567,12 @@ pub(crate) async fn test_ai_provider(
             None,
         )
         .await?;
-    Ok("Cursor replied successfully using Auto. No project content was sent.".into())
+    Ok(if provider == Provider::Grok {
+        "Grok replied successfully using its default model. No project content was sent."
+    } else {
+        "Cursor replied successfully using Auto. No project content was sent."
+    }
+    .into())
 }
 
 #[tauri::command]
@@ -528,12 +581,61 @@ pub(crate) async fn open_ai_provider(
     provider: Provider,
     sign_in: bool,
 ) -> Result<(), String> {
-    ai_cli::open(provider, &state.ai.dir, sign_in).await
+    if !sign_in {
+        state.ai.preferences()?.require_connected(provider)?;
+        return ai_cli::open(provider, &state.ai.dir, false).await;
+    }
+    ai_cli::open(provider, &state.ai.dir, true).await?;
+    state.ai.set_disconnected(provider, false)
+}
+
+#[tauri::command]
+pub(crate) async fn disconnect_ai_provider(
+    state: State<'_, NativeState>,
+    provider: Provider,
+) -> Result<(), String> {
+    state.ai.set_disconnected(provider, true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_disconnect_persists_without_losing_selections_or_disabling_other_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let ai = AiState::new(dir.path().to_owned());
+        ai.update(|prefs| {
+            prefs.selections.insert(
+                AiMode::Assistant,
+                ModelChoice {
+                    provider: Provider::Grok,
+                    model: Some("example".into()),
+                },
+            );
+        })
+        .unwrap();
+        ai.set_disconnected(Provider::Grok, true).unwrap();
+        let restored = AiState::new(dir.path().to_owned());
+        let err = restored
+            .request(Settings::default(), AiMode::Assistant)
+            .err()
+            .unwrap();
+        assert!(err.contains("disconnected"));
+        assert!(restored.set_disconnected(Provider::Groq, true).is_err());
+        assert!(restored
+            .preferences()
+            .unwrap()
+            .require_connected(Provider::Cursor)
+            .is_ok());
+        restored.set_disconnected(Provider::Grok, false).unwrap();
+        let prefs = restored.preferences().unwrap();
+        assert!(prefs.require_connected(Provider::Grok).is_ok());
+        assert_eq!(
+            prefs.selections[&AiMode::Assistant].model.as_deref(),
+            Some("example")
+        );
+    }
 
     #[test]
     fn api_presets_route_to_their_own_endpoint_and_restore_model_choices() {

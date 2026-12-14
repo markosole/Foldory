@@ -57,6 +57,7 @@ export default function ProjectContextMenu({
   onShowInProjects?: () => void;
 }) {
   const nestedFolder = Boolean(anchor.folderPath);
+  const folderTools = settings.tools.filter((tool) => tool.folders !== false);
   const targetName = nestedFolder
     ? anchor.folderPath!.split("/").pop()!
     : projectName(project);
@@ -285,10 +286,10 @@ export default function ProjectContextMenu({
           Start {tool.name} here
         </button>
       ))}
-      {settings.tools.length > 0 && (
+      {folderTools.length > 0 && (
         <div className="launcher-menu-label">Custom tools</div>
       )}
-      {settings.tools.map((tool) => (
+      {folderTools.map((tool) => (
         <button
           key={tool.id}
           role="menuitem"

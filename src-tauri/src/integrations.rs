@@ -1,12 +1,10 @@
 use crate::core::Core;
-use crate::models::{EndpointProvider, GitCommit, GitInfo, InspectorSettings, Settings};
+use crate::models::{EndpointProvider, InspectorSettings, Settings};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const CREDENTIAL_SERVICE: &str = "ba.reflect.foldory";
 const LEGACY_CREDENTIAL_SERVICE: &str = "com.deskproject.manager";
@@ -261,6 +259,9 @@ pub fn launch_tool(
                 .iter()
                 .find(|tool| tool.id == tool_id)
                 .ok_or("This tool no longer exists. Open Settings to configure it.")?;
+            if !tool.folders {
+                return Err("This tool is only configured for files.".into());
+            }
             if tool.executable.trim().is_empty() {
                 return Err("Choose an executable for this tool in Settings.".into());
             }
@@ -289,13 +290,13 @@ fn tool_paths(
     Ok((target.clone(), target))
 }
 
-fn tool_arguments(executable: &str, args: &[String], root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn is_shell(executable: &str) -> bool {
     let name = Path::new(executable)
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
-    let shell = name.ends_with(".cmd")
+    name.ends_with(".cmd")
         || name.ends_with(".bat")
         || [
             "cmd",
@@ -311,198 +312,17 @@ fn tool_arguments(executable: &str, args: &[String], root: &Path) -> Result<Vec<
             "wscript.exe",
             "cscript.exe",
         ]
-        .contains(&name.as_str());
-    if shell && args.iter().any(|arg| arg.contains("{{project}}")) {
+        .contains(&name.as_str())
+}
+
+fn tool_arguments(executable: &str, args: &[String], root: &Path) -> Result<Vec<String>, String> {
+    if is_shell(executable) && args.iter().any(|arg| arg.contains("{{project}}")) {
         return Err("For shell tools, use their current working directory instead of {{project}} inside a command. The tool already starts in the selected folder. For editor/application executables, {{project}} is passed as an argument.".into());
     }
     Ok(args
         .iter()
         .map(|arg| arg.replace("{{project}}", &root.to_string_lossy()))
         .collect())
-}
-
-struct Output {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-fn drain(mut stream: impl Read, limit: usize) -> Vec<u8> {
-    let mut saved = Vec::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        match stream.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(count) => {
-                let keep = count.min(limit.saturating_sub(saved.len()));
-                saved.extend_from_slice(&buffer[..keep]);
-            }
-        }
-    }
-    saved
-}
-
-fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
-    let mut command = hidden_command("git.exe");
-    #[cfg(not(windows))]
-    {
-        command = hidden_command("git");
-    }
-    command
-        .args([
-            "--no-optional-locks",
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "core.fsmonitor=false",
-            "-C",
-        ])
-        .arg(root)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| {
-        format!("Git is unavailable: {error}. Install Git for Windows and restart the app.")
-    })?;
-    let out = child.stdout.take().ok_or("Could not read Git output.")?;
-    let err = child
-        .stderr
-        .take()
-        .ok_or("Could not read Git error output.")?;
-    let out_reader = thread::spawn(move || drain(out, 1024 * 1024));
-    let err_reader = thread::spawn(move || drain(err, 64 * 1024));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < Duration::from_secs(12) => {
-                thread::sleep(Duration::from_millis(30))
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("Git took too long. Check the repository and try Refresh.".to_string());
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(format!("Could not read Git process status: {error}"));
-            }
-        }
-    };
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
-    Ok(Output {
-        status: status?,
-        stdout,
-        stderr,
-    })
-}
-
-pub fn git_info(core: &Core, project_id: &str) -> Result<GitInfo, String> {
-    let root = core.validated_path(project_id, "")?;
-    let mut info = GitInfo {
-        available: true,
-        is_repo: false,
-        branch: String::new(),
-        changes: vec![],
-        commits: vec![],
-        message: String::new(),
-    };
-    let repo = match git_output(&root, &["rev-parse", "--show-toplevel"]) {
-        Ok(output) => output,
-        Err(error) => {
-            info.available = false;
-            info.message = error;
-            return Ok(info);
-        }
-    };
-    if !repo.status.success() {
-        let error = String::from_utf8_lossy(&repo.stderr);
-        info.message = if error.contains("not a git repository") {
-            "This project is not a Git repository.".into()
-        } else {
-            format!(
-                "Git could not inspect this project: {}",
-                error.trim().chars().take(400).collect::<String>()
-            )
-        };
-        return Ok(info);
-    }
-    let git_root = PathBuf::from(String::from_utf8_lossy(&repo.stdout).trim());
-    if git_root.canonicalize().ok() != root.canonicalize().ok() {
-        info.message = "This folder belongs to a parent Git repository; open the repository root as a project to view it.".into();
-        return Ok(info);
-    }
-    info.is_repo = true;
-    let branch = git_output(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    info.branch = if branch.status.success() {
-        String::from_utf8_lossy(&branch.stdout).trim().to_string()
-    } else {
-        let head = git_output(&root, &["rev-parse", "--short", "HEAD"])?;
-        format!(
-            "detached · {}",
-            String::from_utf8_lossy(&head.stdout).trim()
-        )
-    };
-    let status = git_output(
-        &root,
-        &["status", "--porcelain=v1", "--untracked-files=normal"],
-    )?;
-    if !status.status.success() {
-        return Err(format!(
-            "Could not read Git status: {}",
-            String::from_utf8_lossy(&status.stderr).trim()
-        ));
-    }
-    info.changes = String::from_utf8_lossy(&status.stdout)
-        .lines()
-        .take(500)
-        .map(str::to_string)
-        .collect();
-    let log = git_output(
-        &root,
-        &["log", "-20", "--format=%h%x1f%an%x1f%aI%x1f%s%x1e"],
-    )?;
-    if log.status.success() {
-        info.commits = parse_commits(&String::from_utf8_lossy(&log.stdout));
-        info.message = if info.changes.is_empty() {
-            "Working tree clean".into()
-        } else {
-            format!(
-                "{} changed paths{}",
-                info.changes.len(),
-                if info.changes.len() == 500 {
-                    " (display limited)"
-                } else {
-                    ""
-                }
-            )
-        };
-    } else {
-        info.message = "No commits yet. Your working tree is shown below.".into();
-    }
-    Ok(info)
-}
-
-fn parse_commits(log: &str) -> Vec<GitCommit> {
-    log.split('\u{1e}')
-        .filter_map(|record| {
-            let fields: Vec<_> = record
-                .trim_matches(['\n', '\r'])
-                .splitn(4, '\u{1f}')
-                .collect();
-            (fields.len() == 4).then(|| GitCommit {
-                hash: fields[0].into(),
-                author: fields[1].into(),
-                date: fields[2].into(),
-                subject: fields[3].into(),
-            })
-        })
-        .take(20)
-        .collect()
 }
 
 fn endpoint_url(base: &str, resource: &str) -> Result<url::Url, String> {
@@ -587,6 +407,7 @@ pub(crate) async fn complete_ai_with_actions(
     settings: Settings,
     messages: Vec<Value>,
     enable_actions: bool,
+    activity: &crate::ai_cli::ChatActivity,
 ) -> Result<crate::ai::AssistantCompletion, String> {
     let url = validate_ai_settings(&settings)?;
     let key = ai_key(settings.ai_provider)?;
@@ -596,6 +417,7 @@ pub(crate) async fn complete_ai_with_actions(
         &messages,
         key.as_deref(),
         enable_actions,
+        activity,
     )
     .await
 }
@@ -687,6 +509,7 @@ async fn assistant_exchange(
     url: &url::Url,
     payload: &Value,
     key: Option<&str>,
+    activity: &crate::ai_cli::ChatActivity,
 ) -> Result<(reqwest::StatusCode, Vec<u8>, Option<Value>), String> {
     let mut request = client.post(url.clone()).json(payload);
     if let Some(key) = key {
@@ -697,6 +520,10 @@ async fn assistant_exchange(
         .await
         .map_err(|error| format!("Could not contact the AI endpoint: {error}"))?;
     let status = response.status();
+    if status.is_success() {
+        let value = crate::chat_stream::read(response, activity, MAX_RESPONSE).await?;
+        return Ok((status, Vec::new(), Some(value)));
+    }
     let body = response_body(response).await?;
     let value = serde_json::from_slice(&body).ok();
     Ok((status, body, value))
@@ -743,14 +570,7 @@ fn assistant_message(
     if enable_actions && choice["finish_reason"] == "content_filter" {
         return Err("The provider stopped this response with its content filter. No file changes were applied.".into());
     }
-    let content = match message.get("content") {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(content)) => content.clone(),
-        _ => return Err(
-            "The provider returned unsupported assistant content instead of text or file actions."
-                .into(),
-        ),
-    };
+    let content = crate::chat_stream::text_content(message.get("content").unwrap_or(&Value::Null))?;
     if message
         .get("function_call")
         .is_some_and(|value| !value.is_null())
@@ -788,23 +608,62 @@ fn assistant_message(
     crate::ai::assistant_completion(content, writes, enable_actions)
 }
 
+fn unsupported_stream(status: reqwest::StatusCode, value: Option<&Value>) -> bool {
+    if !matches!(status.as_u16(), 400 | 422 | 501) {
+        return false;
+    }
+    let Some(error) = value.and_then(|v| v.get("error")) else {
+        return false;
+    };
+    let detail = [error, &error["message"], &error["param"], &error["code"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    detail.contains("stream")
+        && [
+            "not support",
+            "unsupported",
+            "not implemented",
+            "unknown parameter",
+            "unknown field",
+            "must be false",
+            "not permitted",
+            "not allowed",
+            "unrecognized",
+        ]
+        .iter()
+        .any(|marker| detail.contains(marker))
+}
+
 async fn send_assistant_completion(
     url: url::Url,
     model: &str,
     messages: &[Value],
     key: Option<&str>,
     enable_actions: bool,
+    activity: &crate::ai_cli::ChatActivity,
 ) -> Result<crate::ai::AssistantCompletion, String> {
     let timeout = Duration::from_secs(90);
     let client = ai_client(timeout)?;
-    let mut payload = json!({"model":model,"messages":messages,"stream":false,"max_tokens":if enable_actions {8192} else {2048}});
+    let mut payload = json!({"model":model,"messages":messages,"stream":true,"max_tokens":if enable_actions {8192} else {2048}});
     if enable_actions {
         payload["tools"] = json!([project_write_tool()]);
         payload["tool_choice"] = json!("auto");
     }
     tokio::time::timeout(timeout, async {
-        let (mut status, mut body, mut value) = assistant_exchange(&client, &url, &payload, key).await?;
-        if enable_actions && unsupported_tool_request(status, value.as_ref()) {
+        // Each unsupported option is removed at most once. Never replay a
+        // partial stream or retry a transport error.
+        let (status, body, value) = loop {
+            let (status, body, value) = assistant_exchange(&client, &url, &payload, key, activity).await?;
+            if payload.get("stream").is_some() && unsupported_stream(status, value.as_ref()) {
+                payload.as_object_mut().unwrap().remove("stream");
+                continue;
+            }
+            if payload.get("tools").is_none() || !unsupported_tool_request(status, value.as_ref()) {
+                break (status, body, value);
+            }
             // Nothing has been executed. Retry once, within the original deadline,
             // using the explicit text protocol supported by subscription CLIs too.
             let object = payload.as_object_mut().unwrap();
@@ -813,9 +672,11 @@ async fn send_assistant_completion(
             let mut fallback_messages = messages.to_vec();
             fallback_messages.insert(0, json!({"role":"system","content":"This endpoint does not support function tools. To propose file changes, return one exact top-level fenced project-actions JSON block: ```project-actions followed on the next line by {\"version\":1,\"writes\":[{\"path\":\"Docs/example.md\",\"content\":\"Complete new content\"}]} and a closing ``` on its own line. Use 1 to 8 writes. Do not claim any file was saved; the app must apply its permissions and save checks first. For an answer without file changes, return ordinary text."}));
             payload["messages"] = json!(fallback_messages);
-            (status, body, value) = assistant_exchange(&client, &url, &payload, key).await?;
-        }
+        };
         if !status.is_success() || value.as_ref().is_some_and(|value| !value["error"].is_null()) {
+            if messages.iter().any(|m| m["content"].is_array()) {
+                return Err(format!("The endpoint rejected the image request (HTTP {status}). Check that the selected model accepts images and try a smaller image."));
+            }
             return Err(assistant_http_error(status, value.as_ref(), &body, key));
         }
         let value = value.ok_or("The endpoint returned invalid JSON. Check the base URL and API compatibility.")?;
@@ -983,6 +844,7 @@ async fn fetch_models(base: &str, key: Option<&str>) -> Result<Vec<crate::ai::Ai
             (crate::ai::valid_model(id) && seen.insert(id)).then(|| crate::ai::AiModel {
                 id: id.into(),
                 label: id.into(),
+                images: crate::chat_images::advertised_support(model),
             })
         })
         .collect())
@@ -1096,6 +958,8 @@ fn redact_key(text: &str, key: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::time::Instant;
     #[test]
     fn endpoint_validation_and_paths() {
         assert_eq!(
@@ -1116,19 +980,6 @@ mod tests {
         assert!(completion_url("https://example.org/v1?key=secret").is_err());
         assert!(completion_url("http://[::1]:1234/v1").is_ok());
     }
-    #[test]
-    fn commits_preserve_unicode_and_delimit_subject() {
-        let commits = parse_commits("a12\u{1f}Alex Doe\u{1f}2026-11-04T10:00:00Z\u{1f}First commit\u{1e}\nb34\u{1f}Sam\u{1f}2026-11-04\u{1f}Next\u{1e}\n");
-        assert_eq!(commits.len(), 2);
-        assert_eq!(commits[0].author, "Alex Doe");
-        assert_eq!(commits[1].subject, "Next");
-        assert!(parse_commits("garbage").is_empty());
-    }
-    #[test]
-    fn drain_is_bounded() {
-        assert_eq!(drain(&b"abcdef"[..], 3), b"abc");
-    }
-
     #[test]
     fn tool_paths_stay_one_argument_and_cannot_be_shell_code() {
         let root = Path::new(r"C:\Projects\A & B; project");
@@ -1486,6 +1337,7 @@ mod tests {
             &[json!({"role":"user","content":"Summarize the attached CSV into Docs/Summary.md"})],
             Some("fixture-key"),
             true,
+            &Default::default(),
         ))
         .unwrap();
         let request = server.join().unwrap();
@@ -1523,6 +1375,7 @@ mod tests {
             &[],
             None,
             false,
+            &Default::default(),
         ))
         .unwrap();
         let request = server.join().unwrap();
@@ -1663,6 +1516,100 @@ mod tests {
     }
 
     #[test]
+    fn streamed_chat_assembles_only_complete_actions_and_previews_public_text() {
+        let chunks = [
+            json!({"choices":[{"delta":{"reasoning_content":"private"}}]}),
+            json!({"choices":[{"delta":{"content":[{"type":"text","text":"Hé"}]}}]}),
+            json!({"choices":[{"delta":{"content":"llo"}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"write_project_","arguments":"{\"path\":\""}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"file","arguments":"a.md\",\"content\":\"secret\"}"}}]},"finish_reason":"tool_calls"}]}),
+            json!({"choices":[],"usage":{"total_tokens":5}}),
+        ];
+        let mut body = String::from(": keep-alive\r\n\r\n");
+        for chunk in chunks {
+            body.push_str(&format!("data: {chunk}\r\n\r\n"));
+        }
+        body.push_str("data: [DONE]\n\n");
+        let (url, server) = fake_endpoint("200 OK", &body);
+        let activity = crate::ai_cli::ChatActivity::default();
+        let completion = tauri::async_runtime::block_on(send_assistant_completion(
+            url,
+            "fixture",
+            &[],
+            None,
+            true,
+            &activity,
+        ))
+        .unwrap();
+        assert!(server.join().unwrap().contains("\"stream\":true"));
+        assert_eq!(completion.content, "Héllo");
+        assert_eq!(completion.writes[0].content, "secret");
+        let preview = activity.text().unwrap();
+        assert!(preview.contains("Héllo"));
+        assert!(!preview.contains("private") && !preview.contains("secret"));
+    }
+
+    #[test]
+    fn chat_stream_rejects_truncation_or_error_and_never_replays_partial_output() {
+        for tail in [
+            "",
+            "data: {bad}\n\n",
+            "data: {\"error\":{\"message\":\"private\"}}\n\n",
+            "event: error\n\n",
+        ] {
+            let body = format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"working\"}}}}]}}\n\n{tail}"
+            );
+            let (url, server) = fake_endpoint("200 OK", &body);
+            let err = tauri::async_runtime::block_on(send_assistant_completion(
+                url,
+                "model",
+                &[],
+                None,
+                true,
+                &Default::default(),
+            ))
+            .unwrap_err();
+            server.join().unwrap();
+            assert!(!err.contains("private") && err.contains("No file changes"));
+        }
+    }
+
+    #[test]
+    fn unsupported_streaming_and_tools_can_fall_back_independently() {
+        let (url, server) = sequential_assistant_endpoint(vec![
+            (
+                "422 Unprocessable Entity",
+                json!({"error":{"message":"Streaming is not supported"}}).to_string(),
+            ),
+            (
+                "400 Bad Request",
+                json!({"error":{"message":"Unsupported parameter: tools"}}).to_string(),
+            ),
+            (
+                "200 OK",
+                json!({"choices":[{"message":{"content":"complete"}}]}).to_string(),
+            ),
+        ]);
+        let result = tauri::async_runtime::block_on(send_assistant_completion(
+            url,
+            "model",
+            &[],
+            None,
+            true,
+            &Default::default(),
+        ))
+        .unwrap();
+        assert_eq!(result.content, "complete");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].contains("\"stream\":true"));
+        assert!(!requests[1].contains("\"stream\":"));
+        assert!(requests[1].contains("\"tools\":"));
+        assert!(!requests[2].contains("\"tools\":"));
+    }
+
+    #[test]
     fn unsupported_tools_retry_once_with_the_explicit_text_action_protocol() {
         let content = "Proposed translation.\n```project-actions\n{\"version\":1,\"writes\":[{\"path\":\"Docs/translation.md\",\"content\":\"# Prijevod\"}]}\n```";
         let (url, server) = sequential_assistant_endpoint(vec![
@@ -1682,6 +1629,7 @@ mod tests {
             &[json!({"role":"user","content":"Translate into Docs/translation.md"})],
             None,
             true,
+            &Default::default(),
         ))
         .unwrap();
         let requests = server.join().unwrap();
@@ -1720,6 +1668,7 @@ mod tests {
                 &[],
                 None,
                 true,
+                &Default::default(),
             ))
             .unwrap_err();
             server.join().unwrap();
@@ -1825,51 +1774,5 @@ mod tests {
         task.abort();
         assert!(tauri::async_runtime::block_on(task).is_err());
         server.join().unwrap();
-    }
-
-    #[test]
-    fn git_reads_real_repository_and_uncommitted_changes() {
-        let temporary = tempfile::tempdir().unwrap();
-        let source = temporary.path().join("sources");
-        let project = source.join("Unicode Ž project");
-        std::fs::create_dir_all(&project).unwrap();
-        let core = Core::new(temporary.path().join("app-data")).unwrap();
-        let data = core.add_source(source.to_str().unwrap()).unwrap();
-        let id = &data.projects[0].id;
-        let empty = git_info(&core, id).unwrap();
-        assert!(!empty.is_repo);
-        assert!(git_output(&project, &["init", "-b", "main"])
-            .unwrap()
-            .status
-            .success());
-        std::fs::write(project.join("PROJECT.md"), "# A test project\n").unwrap();
-        assert!(git_output(&project, &["add", "PROJECT.md"])
-            .unwrap()
-            .status
-            .success());
-        assert!(git_output(
-            &project,
-            &[
-                "-c",
-                "user.name=Test Author",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-m",
-                "First project commit"
-            ]
-        )
-        .unwrap()
-        .status
-        .success());
-        std::fs::write(project.join("notes.txt"), "untracked\n").unwrap();
-        let info = git_info(&core, id).unwrap();
-        assert!(info.available && info.is_repo);
-        assert_eq!(info.branch, "main");
-        assert_eq!(info.commits.len(), 1);
-        assert_eq!(info.commits[0].subject, "First project commit");
-        assert!(info.changes.iter().any(|path| path.contains("notes.txt")));
     }
 }

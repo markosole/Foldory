@@ -489,7 +489,18 @@ async function openFixture(page: Page, seedSidebar = false) {
             Object.assign(p, args.patch);
             return { ...p };
           }
-          if (command === "launch_tool") return null;
+          if (command === "launch_tool" || command === "open_with") return null;
+          if (command === "search_files")
+            return [
+              {
+                projectId: "p1",
+                projectName: "Project 1",
+                path: "build & run.CMD",
+                name: "build & run.CMD",
+                directory: false,
+                depth: 1,
+              },
+            ];
           const projectId = (args.projectId ?? null) as string | null;
           const chatId = String(args.chatId);
           if (
@@ -497,6 +508,11 @@ async function openFixture(page: Page, seedSidebar = false) {
             command === "integration_catalog"
           )
             return [];
+          if (command === "running_chat_projects") {
+            return [...threads.values()]
+              .filter(({ chat }) => chat.pending && chat.projectId)
+              .map(({ chat }) => chat.projectId);
+          }
           if (command === "list_chats") {
             persistChats();
             return structuredClone(
@@ -2990,6 +3006,109 @@ test("right-click actions change only project metadata and launch in the clicked
   await page.screenshot({ path: "test-results/project-context-menu.png" });
 });
 
+test("Open with filters tools across Explorer, tabs and search after reload", async ({
+  page,
+}, testInfo) => {
+  await openFixture(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Tools & launchers" }).click();
+  await page.getByLabel("Notepad file extensions").fill("txt, md");
+  await page.getByRole("button", { name: "Save file associations" }).click();
+  await expect(page.getByText("Settings saved.")).toBeVisible();
+  await page.getByRole("button", { name: "Add tool" }).click();
+  const form = page.locator(".tool-form");
+  await form.getByLabel("Display name").fill("Markdown app");
+  await form.getByLabel("Executable").fill("example.exe");
+  await form.getByLabel("Show in project and folder menus").uncheck();
+  await form.getByLabel("File explorer").check();
+  await form.getByLabel("Open with file extensions").fill(".MD, md");
+  await form.getByLabel("File arguments").fill('["--view", "{{file}}"]');
+  await form.screenshot({
+    path: testInfo.outputPath("open-with-settings.png"),
+  });
+  await form.getByRole("button", { name: "Save tool" }).click();
+  await expect(page.getByText("Tool saved.")).toBeVisible();
+  const saved = (await calls(page, "save_settings")).at(-1)?.args
+    .settings as Settings;
+  expect(saved.tools[0].file).toEqual({
+    extensions: ["md"],
+    locations: ["explorer"],
+    args: ["--view", "{{file}}"],
+  });
+  await page.reload();
+  await page.setViewportSize({ width: 960, height: 640 });
+  await openAllProjects(page);
+  await sidebarProject(page).click({ button: "right" });
+  await expect(
+    page.getByRole("menuitem", { name: "Markdown app" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Expand Docs", exact: true }).click();
+  const file = page.getByRole("button", { name: "first.md", exact: true });
+  await file.click({ button: "right" });
+  const trigger = page.getByRole("menuitem", {
+    name: "Open with",
+    exact: true,
+  });
+  const flyout = page.getByRole("menu", { name: "Open with", exact: true });
+  await trigger.press("ArrowRight");
+  await expect(flyout.getByRole("menuitem")).toHaveText([
+    "Notepad",
+    "Markdown app",
+  ]);
+  await page.keyboard.press("ArrowLeft");
+  await expect(trigger).toBeFocused();
+  await trigger.hover();
+  await page.screenshot({ path: testInfo.outputPath("open-with-menu.png") });
+  await flyout.getByRole("menuitem", { name: "Markdown app" }).click();
+  await expect
+    .poll(async () => (await calls(page, "open_with")).at(-1)?.args)
+    .toEqual({
+      projectId: "p0",
+      path: "Docs/first.md",
+      location: "explorer",
+      toolId: "custom:" + saved.tools[0].id,
+    });
+  await file.click();
+  await page.getByRole("tab", { name: "first.md" }).click({ button: "right" });
+  await trigger.click();
+  await expect(flyout.getByRole("menuitem")).toHaveText(["Notepad"]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+k");
+  await page.getByRole("textbox", { name: "Search files" }).fill("build");
+  const searchResult = page.locator(".search-result");
+  await expect(searchResult).toBeVisible();
+  const rect = (await searchResult.boundingBox())!;
+  await searchResult.click({
+    button: "right",
+    position: { x: rect.width - 8, y: rect.height - 8 },
+  });
+  await trigger.click();
+  await expect(flyout.getByRole("menuitem")).toHaveText([
+    "Run in Command Prompt…",
+  ]);
+  const box = (await flyout.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(8);
+  expect(box.y).toBeGreaterThanOrEqual(8);
+  expect(box.x + box.width).toBeLessThanOrEqual(
+    (await trigger.boundingBox())!.x,
+  );
+  expect(box.y + box.height).toBeLessThanOrEqual(632);
+  await page.screenshot({ path: testInfo.outputPath("open-with-search.png") });
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await calls(page, "open_with")).at(-1)?.args)
+    .toEqual({
+      projectId: "p1",
+      path: "build & run.CMD",
+      location: "search",
+      toolId: "batch",
+    });
+});
+
 test("supported launchers detect variants, persist switches, and precede custom tools", async ({
   page,
 }) => {
@@ -4183,6 +4302,79 @@ for (const viewport of [
   });
 }
 
+test("clipboard images work with both Paste commands and stay on one turn", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  const prompt = page.getByRole("textbox", { name: "Your question" });
+  await prompt.fill("What is shown?");
+  await prompt.evaluate((element) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 24;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "teal";
+    context.fillRect(0, 0, 24, 24);
+    const pixels = Uint8Array.from(
+      atob(canvas.toDataURL().split(",")[1]),
+      (c) => c.charCodeAt(0),
+    );
+    const file = new File([pixels], "paste.png", { type: "image/png" });
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(file);
+    element.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData,
+      }),
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        read: async () => [new ClipboardItem({ "image/png": file })],
+      },
+      configurable: true,
+    });
+  });
+  await expect(page.getByAltText("Pasted image 1")).toBeVisible();
+  await prompt.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Paste/ }).click();
+  await expect(page.getByAltText("Pasted image 2")).toBeVisible();
+  await page.getByRole("button", { name: "Remove pasted image 1" }).click();
+  await expect(prompt).toHaveValue("What is shown?");
+  await page.getByRole("combobox", { name: "AI provider" }).click();
+  await page.getByRole("option", { name: /Cursor/ }).click();
+  await expect(
+    page.getByText(/This selection cannot accept images/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Send question" }),
+  ).toBeDisabled();
+  await page.getByRole("combobox", { name: "AI provider" }).click();
+  await page.getByRole("option", { name: /LM Studio/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Send question" }),
+  ).toBeEnabled();
+  await page
+    .locator(".chat-composer")
+    .screenshot({ path: ".qa/assistant-paste.png" });
+  await prompt.press("Enter");
+  await expect(page.getByText("Response to What is shown?")).toBeVisible();
+  const sent = (await calls(page, "send_chat_message"))[0].args;
+  expect(sent.images).toEqual([
+    expect.stringMatching(/^data:image\/png;base64,/),
+  ]);
+  expect(sent.prompt).toBe("What is shown?");
+  await expect(page.getByAltText("Pasted image 1")).toHaveCount(0);
+  await prompt.fill("Follow-up");
+  await prompt.press("Enter");
+  await expect(page.getByText("Response to Follow-up")).toBeVisible();
+  expect(
+    (await calls(page, "send_chat_message"))[1].args.images,
+  ).toBeUndefined();
+});
+
 test("pending assistant output appears on demand, follows the latest text, and clears on completion or stop", async ({
   page,
 }) => {
@@ -4278,6 +4470,57 @@ test("pending assistant output appears on demand, follows the latest text, and c
   await stop.click();
   await expect(page.getByText("Request stopped.")).toBeVisible();
   await expect(activity).toHaveCount(0);
+});
+
+test("two project chats run independently across navigation, background completion and stop", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const alpha = sidebarProject(page);
+  const beta = page
+    .locator("#all-projects-list")
+    .getByRole("button", { name: "Project 1", exact: true });
+  const prompt = page.getByRole("textbox", { name: "Your question" });
+  const assistant = page.getByRole("button", {
+    name: "Assistant",
+    exact: true,
+  });
+  const stop = page.getByRole("button", { name: "Stop request" });
+  await alpha.click();
+  await assistant.click();
+  await prompt.fill("Hold this request");
+  await prompt.press("Enter");
+  await expect(alpha.locator(".project-chat-running")).toBeVisible();
+  await expect
+    .poll(async () => (await calls(page, "get_chat_activity")).length)
+    .toBeGreaterThan(0);
+  const id = String((await calls(page, "get_chat_activity"))[0].args.replyId);
+  await beta.click();
+  await assistant.click();
+  await expect(stop).toHaveCount(0);
+  await prompt.fill("Hold this request");
+  await prompt.press("Enter");
+  await expect(beta.locator(".project-chat-running")).toBeVisible();
+  await expect(alpha.locator(".project-chat-running")).toBeVisible();
+  await page.evaluate((id) => {
+    (
+      window as unknown as {
+        fixtureFinishReply: (id: string, content: string) => void;
+      }
+    ).fixtureFinishReply(id, "Completed while in another project");
+  }, id);
+  await expect(alpha.locator(".project-chat-running")).toHaveCount(0);
+  await expect(
+    page.getByText("Completed while in another project"),
+  ).toHaveCount(0);
+  await stop.click();
+  await expect(beta.locator(".project-chat-running")).toHaveCount(0);
+  await alpha.click();
+  await assistant.click();
+  await expect(
+    page.getByText("Completed while in another project"),
+  ).toBeVisible();
+  await expect(page.getByText("Request stopped.")).toHaveCount(0);
 });
 
 test("global and project history stay separate and a pending project request can be restored and stopped", async ({
@@ -4822,4 +5065,105 @@ test("two-step AI picker isolates large provider catalogs and Cursor settings ex
     provider: "cursor",
   });
   await page.screenshot({ path: ".qa/cursor-connection-help.png" });
+});
+
+test("Git discovers repositories and shows scoped trees and branch history", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.evaluate(() => {
+    const ipc = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (
+            command: string,
+            args?: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    ipc.invoke = async (command, args = {}) => {
+      if (command === "git_repositories")
+        return { paths: ["App", "Web/Landing"], partial: false };
+      if (command !== "git_info") return invoke(command, args);
+      const clean = args.path === "Web/Landing";
+      const subject =
+        args.historyRef === "refs/remotes/origin/release"
+          ? "Prepare next release"
+          : clean
+            ? "Adjust navigation"
+            : "Restore the selected repository when switching projects and keep long folder names readable across different window sizes";
+      return {
+        available: true,
+        isRepo: true,
+        branch: clean ? "production" : "main",
+        branches: ["refs/heads/main", "refs/remotes/origin/release"],
+        branchesLimited: false,
+        changes: clean
+          ? []
+          : [
+              { path: "src/components/GitView.tsx", status: " M" },
+              {
+                path: "src/components/" + "LongPath".repeat(12) + ".tsx",
+                status: "A ",
+              },
+              { path: "docs/Legacy.md", status: " D" },
+              { path: "notes.txt", status: "??" },
+            ],
+        commits: [
+          {
+            hash: "ea9c753",
+            author: "Taylor",
+            date: "2026-12-10T09:00:00Z",
+            subject,
+            message: subject + "\n\nFull message with extra context.",
+          },
+          {
+            hash: "50ebc94",
+            author: "Morgan",
+            date: "2026-12-09T14:00:00Z",
+            subject: "Update icons",
+            message: "Update icons",
+          },
+        ],
+        message: clean ? "Working tree clean" : "4 changed paths",
+      };
+    };
+  });
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Git", exact: true }).click();
+  const view = page.locator(".git-view");
+  await expect(view.getByText("GitView.tsx")).toBeVisible();
+  await view.screenshot({ path: ".qa/git-dirty.png" });
+  await page.setViewportSize({ width: 720, height: 900 });
+  const title = view.locator(".commit-row strong").first();
+  await expect(title).toHaveCSS("text-overflow", "ellipsis");
+  expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await expect(view.locator(".commit-row summary").first()).toHaveAttribute(
+    "title",
+    /extra context/,
+  );
+  await title.click();
+  await expect(view.getByText(/extra context/)).toBeVisible();
+  expect(await view.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await view.screenshot({ path: ".qa/git-narrow.png" });
+  await view.getByRole("combobox", { name: "Commit history branch" }).click();
+  await page.getByRole("option", { name: "origin/release" }).click();
+  await expect(
+    view.getByText("Prepare next release", { exact: true }),
+  ).toBeVisible();
+  await expect(view.getByText("main", { exact: true })).toBeVisible();
+  await view.getByRole("combobox", { name: "Repository" }).click();
+  await page.getByRole("option", { name: "Web/Landing" }).click();
+  await expect(view.getByText("Working tree clean")).toBeVisible();
+  await expect(view.getByText("GitView.tsx")).toHaveCount(0);
+  await expect(
+    view.getByText("Adjust navigation", { exact: true }),
+  ).toBeVisible();
+  await view.screenshot({ path: ".qa/git-clean.png" });
 });

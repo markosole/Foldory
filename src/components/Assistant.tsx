@@ -40,6 +40,7 @@ import {
   pathReferences,
 } from "../assistantSources";
 import { useModelChoice } from "../ai";
+import { usePastedImages } from "./PastedImages";
 import type {
   AssistantSource,
   ChatMessage,
@@ -129,6 +130,7 @@ function Composer({
   actionBusy: boolean;
 }) {
   const [prompt, setPrompt] = useState("");
+  const clipboard = usePastedImages(model, settings, resetVersion);
   const [includeOverview, setIncludeOverview] = useState(false);
   const [globalSelections, setGlobalSelections] = useState<GlobalContextItem[]>(
     [],
@@ -587,7 +589,9 @@ function Composer({
     !submitting &&
     !chat?.pending &&
     !chat?.archived &&
-    prompt.trim(),
+    !clipboard.reading &&
+    !clipboard.blocked &&
+    (prompt.trim() || clipboard.images.length),
   );
 
   return (
@@ -651,20 +655,24 @@ function Composer({
               prepared.filter(() => !projectId).map((item) => item.projectId),
             ),
           ];
-          const sent = scopeProjectIds.length
-            ? await scope.send(
-                prompt.trim(),
-                includeOverview,
-                ids,
-                scopeProjectIds,
-              )
-            : await scope.send(prompt.trim(), includeOverview, ids);
+          const extra: [string[]?, string[]?] = [];
+          if (scopeProjectIds.length || clipboard.images.length)
+            extra.push(scopeProjectIds);
+          if (clipboard.images.length)
+            extra.push(clipboard.images.map((item) => item.url));
+          const sent = await scope.send(
+            prompt.trim(),
+            includeOverview,
+            ids,
+            ...extra,
+          );
           if (
             sent &&
             mounted.current &&
             expectedGeneration === generation.current
           ) {
             setPrompt((current) => (current === prompt ? "" : current));
+            clipboard.clear();
             setCaret(0);
             updateSources(
               currentSources.current.filter((item) => !ids.includes(item.id)),
@@ -844,6 +852,7 @@ function Composer({
             ))}
           </div>
         )}
+        {clipboard.preview(submitting)}
         {preparing && (
           <p className="chat-source-preparing" role="status">
             <LoaderCircle size={14} className="spin" /> Preparing sources…
@@ -865,15 +874,19 @@ function Composer({
                 : undefined
             }
             placeholder={
-              projectId
-                ? "Ask anything · @ or / to include files"
-                : "Ask anything · @ or / to include project files"
+              clipboard.images.length
+                ? "Describe the pasted image(s)"
+                : projectId
+                  ? "Ask anything · @ or / to include files"
+                  : "Ask anything · @ or / to include project files"
             }
             rows={2}
             maxLength={16000}
             value={prompt}
             disabled={chat?.archived}
             readOnly={submitting}
+            onPaste={clipboard.paste}
+            data-image-paste={resetVersion}
             onChange={(event) => {
               setPrompt(event.target.value);
               setCaret(event.target.selectionStart);
@@ -1036,7 +1049,11 @@ function Composer({
             model={model}
             settings={settings}
             disabled={
-              scope.busy || chat?.pending || actionBusy || chat?.archived
+              submitting ||
+              scope.busy ||
+              chat?.pending ||
+              actionBusy ||
+              chat?.archived
             }
           />
           {chat?.pending ? (
@@ -1065,7 +1082,8 @@ function Composer({
       </div>
       <p id={helpId} className="chat-composer-hint">
         <span>
-          @ or / for sources · Enter to send · Shift+Enter for a new line
+          @ or / for sources · Paste images · Enter to send · Shift+Enter for a
+          new line
         </span>
         {model.ready && model.destination && (
           <span title={model.destination}>Sends to {model.destination}</span>
@@ -1096,6 +1114,7 @@ function PendingChatActivity({
   const [text, setText] = useState<string | null>(null);
   const preview = useRef<HTMLDivElement>(null);
   const followTranscript = useRef(false);
+  const followPreview = useRef(true);
 
   useEffect(() => {
     let active = true;
@@ -1127,7 +1146,7 @@ function PendingChatActivity({
   useLayoutEffect(() => {
     const element = preview.current;
     if (!element) return;
-    element.scrollTop = element.scrollHeight;
+    if (followPreview.current) element.scrollTop = element.scrollHeight;
     const viewport = transcript.current;
     if (viewport && followTranscript.current) {
       viewport.scrollTop = viewport.scrollHeight;
@@ -1140,6 +1159,12 @@ function PendingChatActivity({
       role="region"
       aria-label="Live assistant output"
       ref={preview}
+      tabIndex={0}
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        followPreview.current =
+          el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+      }}
     >
       {text}
     </div>

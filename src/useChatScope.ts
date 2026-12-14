@@ -1,8 +1,47 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, desktop } from "./api";
+import { api, call, desktop } from "./api";
 import type { ChatSummary, ChatThread } from "./types";
 import { toAppError, type AppError } from "./errors";
+
+// Read the native job map once per change, including jobs started before
+// the current workspace mounted. No need to fetch every project's history.
+export function useRunningChatProjects() {
+  const [projects, setProjects] = useState(new Set<string>());
+  useEffect(() => {
+    if (!desktop) return;
+    let version = 0;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      if (disposed) return;
+      const current = ++version;
+      clearTimeout(timer);
+      try {
+        const ids = await call<string[]>("running_chat_projects");
+        if (disposed || version !== current) return;
+        setProjects(new Set(ids));
+        if (ids.length) timer = setTimeout(refresh, 5000);
+      } catch {
+        // A transient IPC failure should not interrupt chat or navigation.
+      }
+    }
+    void listen("assistant-changed", refresh)
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {})
+      .finally(refresh);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      unlisten?.();
+    };
+  }, []);
+  return projects;
+}
 
 export function useChatScope(projectId: string | null) {
   const [chats, setChats] = useState<ChatSummary[]>([]);
@@ -127,6 +166,7 @@ export function useChatScope(projectId: string | null) {
       includeOverview: boolean,
       sourceIds: string[] = [],
       scopeProjectIds: string[] = [],
+      images: string[] = [],
     ) =>
       run(async () => {
         const chat = thread?.chat ?? (await api.createChat(projectId));
@@ -137,6 +177,7 @@ export function useChatScope(projectId: string | null) {
           includeOverview,
           sourceIds,
           scopeProjectIds,
+          images,
         );
       }, "send_chat_message"),
     stop: (chatId: string) =>

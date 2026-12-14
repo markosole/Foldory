@@ -1088,97 +1088,6 @@ iframe.html-preview {
   overflow-wrap: anywhere;
   max-width: 600px;
 }
-.git-view {
-  min-height: 0;
-  overscroll-behavior: contain;
-  overflow: auto;
-  padding: 34px;
-  flex: 1;
-}
-.git-view > .section-heading {
-  margin-bottom: 24px;
-}
-.git-summary {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 18px 20px;
-  margin-bottom: 20px;
-}
-.git-summary > svg {
-  color: #b4c5b0;
-}
-.git-summary strong {
-  font-size: 13px;
-}
-.git-summary .badge {
-  margin-left: auto;
-}
-.git-changes {
-  padding: 18px 20px;
-  margin-bottom: 29px;
-}
-.git-changes h3 {
-  margin: 0 0 15px;
-  font-size: 12px;
-}
-.git-change {
-  display: flex;
-  gap: 13px;
-  padding: 8px 0;
-  font-size: 11px;
-  border-top: 1px solid #2e3436;
-}
-.git-change-code {
-  color: #ccbba0;
-  font-family: Consolas, monospace;
-  white-space: pre;
-}
-.git-change code {
-  overflow-wrap: anywhere;
-}
-.git-history h3 {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font-size: 13px;
-  margin: 0 0 12px;
-}
-.commit-row {
-  display: flex;
-  gap: 13px;
-  padding: 17px 4px;
-  border-bottom: 1px solid #2d3234;
-  align-items: center;
-}
-.commit-row > svg {
-  color: #8da898;
-  flex-shrink: 0;
-}
-.commit-row > div {
-  min-width: 0;
-  flex: 1;
-}
-.commit-row strong {
-  font-size: 12px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-.commit-row p {
-  font-size: 10px;
-  color: #889496;
-  margin: 6px 0 0;
-}
-.commit-row p span {
-  padding: 0 8px;
-}
-.commit-row > code {
-  font-size: 10px;
-  color: #aaa08f;
-  background: #2d3030;
-  padding: 4px 6px;
-  border-radius: 4px;
-}
 .inline-error {
   color: #e1b09f;
   padding: 16px;
@@ -1262,9 +1171,6 @@ iframe.html-preview {
   .workspace .mode-split .html-preview,
   .workspace .mode-split .svg-preview {
     display: none;
-  }
-  .git-view {
-    padding: 22px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

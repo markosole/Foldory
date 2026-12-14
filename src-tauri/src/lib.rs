@@ -4,8 +4,12 @@ mod app_integrations;
 mod assistant_actions;
 mod assistant_sources;
 mod chat;
+mod chat_images;
+mod chat_stream;
 mod core;
+mod file_tools;
 mod file_windows;
+mod git;
 mod indexing;
 mod inspector;
 mod inspector_commands;
@@ -612,9 +616,30 @@ async fn detect_supported_tools() -> Result<launchers::Detection, String> {
 }
 
 #[tauri::command]
-async fn git_info(state: State<'_, NativeState>, project_id: String) -> Result<GitInfo, String> {
+async fn git_repositories(
+    state: State<'_, NativeState>,
+    project_id: String,
+) -> Result<GitRepositories, String> {
     work(state.core.clone(), move |core| {
-        integrations::git_info(core, &project_id)
+        git::repositories(core, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_info(
+    state: State<'_, NativeState>,
+    project_id: String,
+    path: Option<String>,
+    history_ref: Option<String>,
+) -> Result<GitInfo, String> {
+    work(state.core.clone(), move |core| {
+        git::git_info(
+            core,
+            &project_id,
+            path.as_deref().unwrap_or_default(),
+            history_ref.as_deref(),
+        )
     })
     .await
 }
@@ -753,7 +778,9 @@ pub fn run() {
         updates::run_update_installer,
         choose_directory,
         launch_tool,
+        file_tools::open_with,
         detect_supported_tools,
+        git_repositories,
         git_info,
         save_ai_key,
         ai::ai_preferences,
@@ -762,6 +789,7 @@ pub fn run() {
         ai::ai_provider_catalog,
         ai::test_ai_provider,
         ai::open_ai_provider,
+        ai::disconnect_ai_provider,
         open_external_url,
         inspector_commands::get_inspector_write_access,
         inspector_commands::set_inspector_write_access,
@@ -771,6 +799,7 @@ pub fn run() {
         inspector_commands::apply_project_overview,
         ask_ai,
         chat::list_chats,
+        chat::running_chat_projects,
         assistant_sources::prepare_assistant_sources,
         assistant_sources::approve_assistant_sources,
         assistant_sources::discard_assistant_sources,

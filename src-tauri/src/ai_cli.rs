@@ -23,6 +23,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 static CODEX_PROFILE: Mutex<()> = Mutex::const_new(());
+static GROK_PROFILE: Mutex<()> = Mutex::const_new(());
 static CURSOR_PROFILE: Mutex<()> = Mutex::const_new(());
 
 const ACTIVITY_LIMIT: usize = 4096;
@@ -39,13 +40,19 @@ struct ActivityText {
 }
 
 impl ChatActivity {
+    fn clear(&self) {
+        if let Ok(mut activity) = self.0.lock() {
+            *activity = ActivityText::default();
+        }
+    }
+
     pub fn text(&self) -> Option<String> {
         let activity = self.0.lock().ok()?;
         let text = activity.text.trim();
         (!text.is_empty()).then(|| text.to_owned())
     }
 
-    fn append(&self, delta: &str, new_section: bool) {
+    pub(crate) fn append(&self, delta: &str, new_section: bool) {
         let Ok(mut activity) = self.0.lock() else {
             return;
         };
@@ -106,6 +113,43 @@ fn paths() -> impl Iterator<Item = PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
+fn grok_program(bin: &Path) -> Option<Cli> {
+    if !bin.is_absolute() {
+        return None;
+    }
+    let name = if cfg!(windows) { "grok.exe" } else { "grok" };
+    let executable = bin.join(name);
+    executable.is_file().then_some(Cli {
+        executable,
+        entry_point: None,
+    })
+}
+
+fn detect_grok() -> Option<Cli> {
+    let home = env::var_os("GROK_HOME").map(PathBuf::from).or_else(|| {
+        env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(|dir| PathBuf::from(dir).join(".grok"))
+    });
+    // Both CLIs sometimes publish an "agent" alias. Never use that alias
+    // to decide which subscription receives project content.
+    paths().find_map(|dir| grok_program(&dir)).or_else(|| {
+        let bin = home?.join("bin");
+        grok_program(&bin).or_else(|| {
+            // A staged unified install leaves grok/agent aliases with
+            // Cursor during migration but already has the ACP executable.
+            let executable = bin.join(if cfg!(windows) {
+                "agent-host.exe"
+            } else {
+                "agent-host"
+            });
+            (bin.is_absolute() && executable.is_file()).then_some(Cli {
+                executable,
+                entry_point: None,
+            })
+        })
+    })
+}
+
 #[cfg(windows)]
 fn detected_program(provider: Provider) -> Option<Cli> {
     let user = env::var_os("USERPROFILE").map(PathBuf::from);
@@ -117,6 +161,7 @@ fn detected_program(provider: Provider) -> Option<Cli> {
         })
     };
     match provider {
+        Provider::Grok => detect_grok(),
         Provider::Codex => paths()
             .find_map(|dir| {
                 native(dir.join("codex.exe")).or_else(|| {
@@ -198,7 +243,8 @@ fn newest_in(directory: PathBuf, find: impl Fn(&Path) -> Option<Cli>) -> Option<
 fn detected_program(provider: Provider) -> Option<Cli> {
     let names: &[_] = match provider {
         Provider::Codex => &["codex"],
-        Provider::Cursor => &["cursor-agent", "agent"],
+        Provider::Cursor => &["cursor-agent"],
+        Provider::Grok => return detect_grok(),
         Provider::Claude => &["claude"],
         _ => &[],
     };
@@ -224,6 +270,10 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    pub fn supports_images(&self) -> bool {
+        matches!(self.provider, Provider::Codex | Provider::Grok)
+    }
+
     pub fn destination(&self) -> String {
         format!(
             "{} · {}",
@@ -237,12 +287,16 @@ impl Target {
         match self.provider {
             Provider::Codex => Some(CODEX_PROFILE.lock().await),
             Provider::Cursor => Some(CURSOR_PROFILE.lock().await),
+            Provider::Grok => Some(GROK_PROFILE.lock().await),
             _ => None,
         }
     }
 
     pub fn detect(provider: Provider, dir: &Path, model: Option<String>) -> Result<Self> {
-        if !matches!(provider, Provider::Codex | Provider::Cursor) {
+        if !matches!(
+            provider,
+            Provider::Codex | Provider::Cursor | Provider::Grok
+        ) {
             return Err("Choose an in-app AI provider in the model picker.".into());
         }
         Self::installed(provider, dir, model).ok_or_else(|| {
@@ -257,6 +311,7 @@ impl Target {
         let folder = match provider {
             Provider::Codex => "codex",
             Provider::Cursor => "cursor",
+            Provider::Grok => "grok",
             Provider::Claude => "claude-launcher",
             _ => return None,
         };
@@ -299,12 +354,28 @@ impl Target {
         ] {
             command.env_remove(name);
         }
+        // Grok and recent Cursor builds also honor XAI_* and GROK_* overrides.
+        // Never import a parent shell's keys, network destination, or agent profile.
+        for (name, _) in env::vars_os() {
+            let key = name.to_string_lossy().to_ascii_uppercase();
+            if key.starts_with("GROK_") || key.starts_with("XAI_") {
+                command.env_remove(name);
+            }
+        }
         match self.provider {
             Provider::Codex => {
                 command.env("CODEX_HOME", &self.dir);
             }
-            Provider::Cursor => {
+            Provider::Cursor | Provider::Grok => {
                 let profile = self.dir.join("user");
+                if self.provider == Provider::Grok {
+                    command.env("GROK_HOME", profile.join(".grok"));
+                    for source in ["CLAUDE", "CURSOR"] {
+                        for resource in ["AGENTS", "MCPS", "RULES", "HOOKS", "SKILLS"] {
+                            command.env(format!("GROK_{source}_{resource}_ENABLED"), "0");
+                        }
+                    }
+                }
                 command.env("CURSOR_CONFIG_DIR", &self.dir);
                 command.env("HOME", &profile);
                 command.env("CLAUDE_CONFIG_DIR", profile.join(".claude"));
@@ -338,21 +409,30 @@ impl Target {
 
     pub async fn complete(
         &self,
-        messages: Vec<Value>,
+        mut messages: Vec<Value>,
         duration: Duration,
         activity: Option<&ChatActivity>,
     ) -> Result<String> {
+        let images = crate::chat_images::take_images(&mut messages);
         let prompt = request_prompt(&messages);
+        // Waiting behind an earlier project must not consume this turn's
+        // execution budget. Dropping the job still cancels a queued turn.
+        if let Some(activity) = activity {
+            activity.append(&format!("Waiting for {}…", self.provider.label()), true);
+        }
+        let _profile = self.lock_profile().await;
+        if let Some(activity) = activity {
+            activity.clear();
+        }
         let run = async {
-            let _profile = self.lock_profile().await;
             let workspace = self.workspace()?;
             match self.provider {
                 Provider::Codex => {
-                    let mut codex = Codex::start(self, workspace.path()).await?;
+                    let mut codex = Rpc::start_codex(self, workspace.path()).await?;
                     let result = match codex.signed_in().await {
                         Ok(true) => {
                             codex
-                                .complete(self.model.as_deref(), &prompt, activity)
+                                .complete(self.model.as_deref(), &prompt, &images, activity)
                                 .await
                         }
                         Ok(false) => {
@@ -362,6 +442,9 @@ impl Target {
                     };
                     codex.close().await;
                     result
+                }
+                Provider::Grok => {
+                    grok::complete(self, workspace.path(), &prompt, &images, activity).await
                 }
                 Provider::Cursor => {
                     self.cursor_complete(workspace.path(), &prompt, activity)
@@ -429,30 +512,20 @@ impl Target {
         ));
         let (output, response) = if let Some(activity) = activity {
             command.arg("--stream-partial-output");
-            let mut response = None;
+            let mut stream = CursorStream::default();
             let output = capture_output_with_lines(
                 command,
                 Some(prompt),
-                Some(&mut |line| {
-                    if let Some(result) = cursor_event(line, activity) {
-                        response = Some(result);
-                    }
-                }),
+                Some(&mut |line| stream.accept(line, activity)),
             )
             .await?;
-            (output, response)
+            (output, stream.response)
         } else {
             let output = capture_output(command, Some(prompt)).await?;
             let response = serde_json::from_slice(&output.stdout).ok();
             (output, response)
         };
-        if !output.success
-            || response.as_ref().is_some_and(|result| {
-                result["is_error"] == true
-                    || result["type"] == "error"
-                    || result["subtype"] == "error"
-            })
-        {
+        if !output.success || response.as_ref().is_some_and(cursor_error) {
             return Err(cursor_failure(
                 &response.unwrap_or(Value::Null),
                 &output.stderr,
@@ -467,29 +540,91 @@ impl Target {
     }
 }
 
-fn cursor_event(line: &[u8], activity: &ChatActivity) -> Option<Value> {
-    let event: Value = serde_json::from_slice(line).ok()?;
-    match event["type"].as_str() {
-        Some("result" | "error") => return Some(event),
-        None if event.get("result").is_some() || event.get("error").is_some() => {
-            return Some(event)
+fn cursor_error(event: &Value) -> bool {
+    event["is_error"] == true
+        || event["type"] == "error"
+        || event["subtype"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("error"))
+        || !event["error"].is_null()
+}
+
+// Assistant messages may be partial deltas, cumulative snapshots, or a full
+// copy of already streamed blocks. Only an explicit result can complete a turn.
+#[derive(Default)]
+struct CursorStream {
+    emitted: String,
+    response: Option<Value>,
+}
+
+impl CursorStream {
+    fn accept(&mut self, line: &[u8], activity: &ChatActivity) {
+        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if self.response.as_ref().is_some_and(cursor_error) {
+            return;
         }
-        // Timestamped assistant events without a model call ID are text deltas.
-        // Cursor also sends buffered copies around tool calls and at completion.
-        Some("assistant")
-            if event["timestamp_ms"].is_number() && event["model_call_id"].is_null() =>
+        let kind = event["type"].as_str();
+        if matches!(kind, Some("result" | "error"))
+            || (kind.is_none() && (event.get("result").is_some() || !event["error"].is_null()))
         {
-            if let Some(parts) = event.pointer("/message/content").and_then(Value::as_array) {
-                for part in parts.iter().filter(|part| part["type"] == "text") {
-                    if let Some(delta) = part["text"].as_str() {
-                        activity.append(delta, false);
-                    }
-                }
-            }
+            self.response = Some(event);
+            return;
         }
-        _ => {}
+        let (text, snapshot) = match kind {
+            Some("assistant") => {
+                let content = &event["message"]["content"];
+                let text = if let Some(text) = content.as_str() {
+                    text.to_owned()
+                } else {
+                    content
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| part["type"] == "text")
+                        .filter_map(|part| part["text"].as_str())
+                        .collect()
+                };
+                let buffered = !event["model_call_id"].is_null() || event["timestamp_ms"].is_null();
+                (text, buffered)
+            }
+            // Claude-compatible partial output uses a nested stream_event.
+            Some("stream_event" | "content_block_delta") => {
+                let inner = if kind == Some("stream_event") {
+                    &event["event"]
+                } else {
+                    &event
+                };
+                if inner["type"] != "content_block_delta" || inner["delta"]["type"] != "text_delta"
+                {
+                    return;
+                }
+                (
+                    inner["delta"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    false,
+                )
+            }
+            Some("text_delta") => (event["text"].as_str().unwrap_or_default().to_owned(), false),
+            _ => return,
+        };
+        let delta = if snapshot {
+            if self.emitted.ends_with(&text) {
+                return;
+            }
+            text.strip_prefix(&self.emitted).unwrap_or(&text)
+        } else {
+            &text
+        };
+        if delta.is_empty() || self.emitted.len() + delta.len() > MAX_OUTPUT as usize {
+            return;
+        }
+        activity.append(delta, false);
+        self.emitted.push_str(delta);
     }
-    None
 }
 
 fn cursor_sandbox_mode() -> &'static str {
@@ -548,7 +683,7 @@ fn cursor_failure(response: &Value, stderr: &[u8]) -> String {
         || lower.contains("sign in")
         || lower.contains("log in")
     {
-        "Cursor sign-in was rejected. Open Settings → AI connection → Cursor → Sign in again, then Test connection."
+        "Cursor sign-in was rejected. Open Settings → AI connection → Cursor → Reauthenticate, then Test connection."
     } else if lower.contains("model")
         && (lower.contains("not available")
             || lower.contains("not found")
@@ -674,14 +809,23 @@ async fn capture_output_with_lines(
     })
 }
 
-struct Codex {
+fn codex_input(prompt: &str, images: &[String]) -> Vec<Value> {
+    let mut input = vec![json!({"type": "text", "text": prompt, "textElements": []})];
+    input.extend(images.iter().map(|url| json!({"type":"image","url":url})));
+    input
+}
+
+mod grok;
+
+struct Rpc {
+    provider: Provider,
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     next_id: u64,
 }
 
-impl Codex {
+impl Rpc {
     async fn close(self) {
         let Self {
             mut child, input, ..
@@ -692,7 +836,7 @@ impl Codex {
         }
     }
 
-    async fn start(target: &Target, cwd: &Path) -> Result<Self> {
+    async fn start_codex(target: &Target, cwd: &Path) -> Result<Self> {
         let mut command = target.command(cwd, false);
         command.args([
             "app-server",
@@ -717,6 +861,15 @@ impl Codex {
             "-c",
             "features.remote_plugin=false",
         ]);
+        let mut server = Self::spawn(command, Provider::Codex)?;
+        server.call("initialize", json!({
+            "clientInfo": {"name": "foldory", "title": "Foldory", "version": env!("CARGO_PKG_VERSION")}
+        })).await?;
+        server.send(json!({"method": "initialized"})).await?;
+        Ok(server)
+    }
+
+    fn spawn(mut command: Command, provider: Provider) -> Result<Self> {
         let mut child = command
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -727,25 +880,24 @@ impl Codex {
         let input = child
             .stdin
             .take()
-            .ok_or("Could not connect to Codex input.")?;
+            .ok_or("Could not connect to provider input.")?;
         let output = child
             .stdout
             .take()
-            .ok_or("Could not connect to Codex output.")?;
-        let mut server = Self {
+            .ok_or("Could not connect to provider output.")?;
+        Ok(Self {
+            provider,
             child,
             input,
             output: BufReader::new(output),
             next_id: 0,
-        };
-        server.call("initialize", json!({
-            "clientInfo": {"name": "foldory", "title": "Foldory", "version": env!("CARGO_PKG_VERSION")}
-        })).await?;
-        server.send(json!({"method": "initialized"})).await?;
-        Ok(server)
+        })
     }
 
-    async fn send(&mut self, value: Value) -> Result<()> {
+    async fn send(&mut self, mut value: Value) -> Result<()> {
+        if self.provider == Provider::Grok {
+            value["jsonrpc"] = json!("2.0");
+        }
         let mut message = value.to_string();
         message.push('\n');
         self.input
@@ -755,6 +907,15 @@ impl Codex {
     }
 
     async fn next(&mut self) -> Result<Value> {
+        self.next_or_closed().await?.ok_or_else(|| {
+            format!(
+                "{} CLI closed its connection. Update the CLI and check AI connection settings.",
+                self.provider.label()
+            )
+        })
+    }
+
+    async fn next_or_closed(&mut self) -> Result<Option<Value>> {
         loop {
             let mut line = Vec::new();
             let size = (&mut self.output)
@@ -763,13 +924,20 @@ impl Codex {
                 .await
                 .map_err(io_error)?;
             if size == 0 {
-                return Err("Codex CLI closed its connection. Update Codex and check AI connection settings.".into());
+                return Ok(None);
             }
             if size as u64 > MAX_OUTPUT {
-                return Err("Codex output exceeded the 2 MiB response limit.".into());
+                return Err(format!(
+                    "{} output exceeded the 2 MiB response limit.",
+                    self.provider.label()
+                ));
             }
-            let value: Value = serde_json::from_slice(&line)
-                .map_err(|_| "Codex CLI returned an unreadable message.")?;
+            let value: Value = serde_json::from_slice(&line).map_err(|_| {
+                format!(
+                    "{} CLI returned an unreadable message.",
+                    self.provider.label()
+                )
+            })?;
             if value["method"].is_string() && !value["id"].is_null() {
                 self.send(json!({
                     "id": value["id"],
@@ -778,7 +946,7 @@ impl Codex {
                 .await?;
                 continue;
             }
-            return Ok(value);
+            return Ok(Some(value));
         }
     }
 
@@ -791,7 +959,7 @@ impl Codex {
             let message = self.next().await?;
             if message["id"] == id {
                 return message.get("result").cloned().ok_or_else(|| {
-                    format!("Codex could not complete {method}. Check your CLI version, sign-in and selected model.")
+                    format!("{} could not complete {method}. Check your CLI version, sign-in and selected model.", self.provider.label())
                 });
             }
         }
@@ -821,6 +989,7 @@ impl Codex {
                 let id = value["model"].as_str().or_else(|| value["id"].as_str())?;
                 valid_model(id).then(|| AiModel {
                     id: id.into(),
+                    images: crate::chat_images::advertised_support(value),
                     label: value["displayName"].as_str().unwrap_or(id).into(),
                 })
             }));
@@ -836,6 +1005,7 @@ impl Codex {
         &mut self,
         model: Option<&str>,
         prompt: &str,
+        images: &[String],
         activity: Option<&ChatActivity>,
     ) -> Result<String> {
         let thread = self.call("thread/start", json!({
@@ -847,9 +1017,14 @@ impl Codex {
             .pointer("/thread/id")
             .and_then(Value::as_str)
             .ok_or("Codex did not start a thread.")?;
-        let turn = self.call("turn/start", json!({
-            "threadId": thread_id, "input": [{"type": "text", "text": prompt, "textElements": []}]
-        })).await?;
+        let turn = self
+            .call(
+                "turn/start",
+                json!({
+                    "threadId": thread_id, "input": codex_input(prompt, images)
+                }),
+            )
+            .await?;
         let turn_id = turn
             .pointer("/turn/id")
             .and_then(Value::as_str)
@@ -865,18 +1040,19 @@ impl Codex {
             match event["method"].as_str() {
                 Some("item/completed") if params["turnId"] == turn_id => {
                     let item = &params["item"];
-                    if item["type"] == "agentMessage"
-                        && (item["phase"].is_null() || item["phase"] == "final_answer")
-                    {
-                        answer = item["text"]
-                            .as_str()
-                            .filter(|text| !text.trim().is_empty())
-                            .map(str::to_owned);
+                    if let Some(text) = codex_answer(item) {
+                        answer = Some(text.to_owned());
                     }
                 }
                 Some("turn/completed") if params["turn"]["id"] == turn_id => {
                     if params["turn"]["status"] != "completed" {
                         return Err("Codex could not finish the response. Check your ChatGPT plan usage and selected model.".into());
+                    }
+                    if let Some(text) = params["turn"]["items"]
+                        .as_array()
+                        .and_then(|items| items.iter().rev().find_map(codex_answer))
+                    {
+                        return Ok(text.to_owned());
                     }
                     return answer.ok_or_else(|| "Codex returned no final text.".into());
                 }
@@ -886,6 +1062,15 @@ impl Codex {
     }
 }
 
+fn codex_answer(item: &Value) -> Option<&str> {
+    if item["type"] != "agentMessage"
+        || !(item["phase"].is_null() || item["phase"] == "final_answer")
+    {
+        return None;
+    }
+    item["text"].as_str().filter(|text| !text.trim().is_empty())
+}
+
 fn codex_activity(
     event: &Value,
     turn_id: &str,
@@ -893,15 +1078,27 @@ fn codex_activity(
     last_section: &mut Option<(String, Option<u64>)>,
 ) {
     let params = &event["params"];
-    if params["turnId"] != turn_id
-        || !matches!(
-            event["method"].as_str(),
-            Some("item/agentMessage/delta" | "item/reasoning/summaryTextDelta")
-        )
-    {
+    if params["turnId"] != turn_id {
         return;
     }
-    let (Some(item), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) else {
+    let item = &params["item"];
+    let (Some(item), Some(delta)) = (match event["method"].as_str() {
+        Some("item/agentMessage/delta" | "item/reasoning/summaryTextDelta") => {
+            (params["itemId"].as_str(), params["delta"].as_str())
+        }
+        Some("item/completed") if item["type"] == "agentMessage" => {
+            // Some versions emit only the complete message. Skip a buffered
+            // copy when we have already seen the same item's deltas.
+            if last_section
+                .as_ref()
+                .is_some_and(|(id, _)| item["id"] == *id)
+            {
+                return;
+            }
+            (item["id"].as_str(), item["text"].as_str())
+        }
+        _ => return,
+    }) else {
         return;
     };
     let index = params["summaryIndex"].as_u64();
@@ -928,6 +1125,7 @@ fn cursor_models(output: &str) -> Vec<AiModel> {
                 || AiModel {
                     id: id.into(),
                     label: label.into(),
+                    images: None,
                 },
             )
         })
@@ -936,6 +1134,12 @@ fn cursor_models(output: &str) -> Vec<AiModel> {
 
 pub(crate) async fn catalog(provider: Provider, dir: &Path) -> Catalog {
     let Some(target) = Target::installed(provider, dir, None) else {
+        if provider == Provider::Cursor && detect_grok().is_some() {
+            return Catalog::new(
+                Connection::Setup,
+                "The unified Grok CLI is installed. Connect Grok and select it in the model picker.".to_string(),
+            );
+        }
         if provider == Provider::Cursor && integrations::find_cursor().is_file() {
             return Catalog::new(
                 Connection::Setup,
@@ -945,6 +1149,7 @@ pub(crate) async fn catalog(provider: Provider, dir: &Path) -> Catalog {
         }
         return Catalog::new(Connection::Missing, None);
     };
+    let _profile = target.lock_profile().await;
     match timeout(QUERY_TIMEOUT, read_catalog(&target)).await {
         Ok(Ok(catalog)) => catalog,
         Ok(Err(detail)) => Catalog::new(Connection::Unavailable, detail),
@@ -956,13 +1161,13 @@ pub(crate) async fn catalog(provider: Provider, dir: &Path) -> Catalog {
 }
 
 async fn read_catalog(target: &Target) -> Result<Catalog> {
-    let _profile = target.lock_profile().await;
     let cwd = target.workspace()?;
     let cwd = cwd.path();
     let mut catalog = Catalog::new(Connection::Ready, None);
     match target.provider {
+        Provider::Grok => return grok::catalog(target, cwd).await,
         Provider::Codex => {
-            let mut codex = Codex::start(target, cwd).await?;
+            let mut codex = Rpc::start_codex(target, cwd).await?;
             let result = match codex.signed_in().await {
                 Ok(true) => {
                     match codex.models().await {
@@ -1021,7 +1226,7 @@ pub(crate) async fn open(provider: Provider, dir: &Path, sign_in: bool) -> Resul
         let cwd = target.workspace()?;
         return timeout(LOGIN_TIMEOUT, async {
             let _profile = target.lock_profile().await;
-            let mut codex = Codex::start(&target, cwd.path()).await?;
+            let mut codex = Rpc::start_codex(&target, cwd.path()).await?;
             let result = codex
                 .call("account/login/start", json!({"type": "chatgpt"}))
                 .await?;
@@ -1055,8 +1260,10 @@ pub(crate) async fn open(provider: Provider, dir: &Path, sign_in: bool) -> Resul
         .await
         .map_err(|_| "ChatGPT sign-in timed out.".to_string())?;
     }
-    if !matches!(provider, Provider::Claude | Provider::Cursor)
-        || (!sign_in && provider != Provider::Claude)
+    if !matches!(
+        provider,
+        Provider::Claude | Provider::Cursor | Provider::Grok
+    ) || (!sign_in && provider != Provider::Claude)
     {
         return Err("This action is unavailable for the selected provider.".into());
     }
@@ -1071,7 +1278,7 @@ pub(crate) async fn open(provider: Provider, dir: &Path, sign_in: bool) -> Resul
         Provider::Claude => {
             command.args(["auth", "login", "--claudeai"]);
         }
-        Provider::Cursor => {
+        Provider::Cursor | Provider::Grok => {
             command.arg("login");
         }
         _ => unreachable!(),
@@ -1103,7 +1310,7 @@ mod tests {
         assert!(error.contains("allowlist mode"));
         assert!(error.contains("macOS or Linux"));
         let error = cursor_failure(&Value::Null, b"Unauthorized. Authorization: Bearer private-value\nrefresh_token=private-refresh-value");
-        assert!(error.contains("Sign in again"));
+        assert!(error.contains("Reauthenticate"));
         assert!(!error.contains("private-value"));
         assert!(!error.contains("private-refresh-value"));
         assert!(error.contains("[redacted]"));
@@ -1124,37 +1331,79 @@ mod tests {
     #[test]
     fn cursor_previews_text_deltas_and_keeps_the_canonical_result() {
         let activity = ChatActivity::default();
+        let mut stream = CursorStream::default();
         let delta = |text| json!({"type":"assistant","timestamp_ms":1,"message":{"content":[{"type":"text","text":text}]}});
-        assert!(cursor_event(
+        stream.accept(
             br#"{"type":"user","message":{"content":[{"type":"text","text":"input"}]}}"#,
-            &activity
-        )
-        .is_none());
-        assert!(cursor_event(
+            &activity,
+        );
+        stream.accept(
             br#"{"type":"thinking","subtype":"delta","text":"raw thought"}"#,
-            &activity
-        )
-        .is_none());
+            &activity,
+        );
         assert_eq!(activity.text(), None);
-        cursor_event(delta("Preparing").to_string().as_bytes(), &activity);
+        stream.accept(delta("Preparing").to_string().as_bytes(), &activity);
         assert_eq!(activity.text().as_deref(), Some("Preparing"));
-        cursor_event(delta(" a reply.").to_string().as_bytes(), &activity);
+        stream.accept(delta(" a reply.").to_string().as_bytes(), &activity);
 
         let mut buffered_copy = delta("Preparing a reply.");
         buffered_copy["model_call_id"] = json!("call");
-        cursor_event(buffered_copy.to_string().as_bytes(), &activity);
+        stream.accept(buffered_copy.to_string().as_bytes(), &activity);
         buffered_copy
             .as_object_mut()
             .unwrap()
             .remove("timestamp_ms");
-        cursor_event(buffered_copy.to_string().as_bytes(), &activity);
-        let result = cursor_event(
+        stream.accept(buffered_copy.to_string().as_bytes(), &activity);
+        stream.accept(
             br#"{"type":"result","subtype":"success","result":"Canonical answer"}"#,
             &activity,
-        )
-        .unwrap();
-        assert_eq!(result["result"], "Canonical answer");
+        );
+        assert_eq!(stream.response.unwrap()["result"], "Canonical answer");
         assert_eq!(activity.text().as_deref(), Some("Preparing a reply."));
+    }
+
+    #[test]
+    fn cursor_accepts_claude_style_text_and_snapshots_and_preserves_errors() {
+        let activity = ChatActivity::default();
+        let mut stream = CursorStream::default();
+        for line in [
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world!"},{"type":"tool_use","text":"hidden"}]}}"#,
+            r#"{"type":"assistant","message":{"content":"Hello world!"}}"#,
+            r#"{"type":"result","subtype":"error_during_execution"}"#,
+            r#"{"type":"result","result":"bad"}"#,
+        ] {
+            stream.accept(line.as_bytes(), &activity);
+        }
+        assert_eq!(activity.text().as_deref(), Some("Hello world!"));
+        assert!(cursor_error(stream.response.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn codex_images_use_native_input_and_stay_out_of_text() {
+        let mut messages = vec![json!({"role":"user","content":"describe"})];
+        let url = "data:image/png;base64,abc";
+        crate::chat_images::attach(&mut messages, vec![url.to_owned()]).unwrap();
+        let images = crate::chat_images::take_images(&mut messages);
+        let input = codex_input(&request_prompt(&messages), &images);
+        assert_eq!(input.len(), 2);
+        assert!(!input[0]["text"].as_str().unwrap().contains(url));
+        assert_eq!(input[1], json!({"type":"image","url":url}));
+    }
+
+    #[test]
+    fn grok_detection_does_not_confuse_agent_alias_or_groq() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        for name in ["agent.exe", "agent", "groq.exe"] {
+            fs::write(path.join(name), "").unwrap();
+        }
+        assert!(grok_program(path).is_none());
+        let installed = path.join(if cfg!(windows) { "grok.exe" } else { "grok" });
+        fs::write(&installed, "").unwrap();
+        assert_eq!(grok_program(path).unwrap().executable, installed);
     }
 
     #[test]
@@ -1214,6 +1463,22 @@ mod tests {
             activity.text().as_deref(),
             Some("First summary\n\nSecond summary\n\nAnswer")
         );
+    }
+
+    #[test]
+    fn codex_snapshots_skip_duplicate_deltas_and_exclude_commentary_from_final() {
+        let activity = ChatActivity::default();
+        let mut section = None;
+        let mut item =
+            json!({"id":"comment","type":"agentMessage","phase":"commentary","text":"Checking"});
+        let notify = |item: &Value| json!({"method":"item/completed","params":{"turnId":"active","item":item}});
+        for _ in 0..2 {
+            codex_activity(&notify(&item), "active", &activity, &mut section);
+        }
+        assert_eq!(activity.text().as_deref(), Some("Checking"));
+        assert_eq!(codex_answer(&item), None);
+        item["phase"] = json!("final_answer");
+        assert_eq!(codex_answer(&item), Some("Checking"));
     }
 
     #[tokio::test]

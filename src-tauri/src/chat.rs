@@ -83,6 +83,7 @@ struct ChatRequest {
     include_overview: bool,
     scope_project_ids: Vec<String>,
     ai_request: AiRequest,
+    images: Vec<String>,
 }
 
 impl ChatJobs {
@@ -917,12 +918,13 @@ async fn run_request(
         include_overview,
         scope_project_ids,
         ai_request,
+        images,
     } = request;
     let request_chat_id = chat_id.clone();
     let request_project_id = project_id.clone();
     let request_reply_id = reply_id.clone();
     let messages = work(core.clone(), move |core| {
-        let messages = provider_messages(
+        let mut messages = provider_messages(
             core,
             &request_chat_id,
             &request_reply_id,
@@ -930,6 +932,7 @@ async fn run_request(
             include_overview,
             &scope_project_ids,
         )?;
+        crate::chat_images::attach(&mut messages, images)?;
         Ok(messages)
     })
     .await;
@@ -982,6 +985,15 @@ async fn run_request(
     if !matches!(result, Ok(false)) {
         emit(&app, &chat_id, project_id.as_deref());
     }
+}
+
+#[tauri::command]
+pub async fn running_chat_projects(state: State<'_, NativeState>) -> Result<Vec<String>> {
+    let jobs = state.chat_jobs.0.lock().map_err(error)?;
+    Ok(jobs
+        .values()
+        .filter_map(|job| job.project_id.clone())
+        .collect())
 }
 
 #[tauri::command]
@@ -1078,8 +1090,21 @@ pub async fn send_chat_message(
     include_overview: bool,
     source_ids: Option<Vec<String>>,
     scope_project_ids: Option<Vec<String>>,
+    images: Option<Vec<String>>,
 ) -> Result<ChatThread> {
-    let prompt = prompt.trim().to_string();
+    let images = images.unwrap_or_default();
+    let mut prompt = prompt.trim().to_string();
+    if !images.is_empty() {
+        if prompt.is_empty() {
+            prompt = "Describe the pasted image(s).".into();
+        }
+        // Retain a visible receipt in history without persisting or replaying pixels.
+        let label = if images.len() == 1 { "image" } else { "images" };
+        prompt.push_str(&format!(
+            "\n\n[{} pasted {label} · sent with this message only]",
+            images.len()
+        ));
+    }
     if prompt.is_empty() {
         return Err("Write a message first.".into());
     }
@@ -1106,6 +1131,7 @@ pub async fn send_chat_message(
             AiMode::GlobalAssistant
         };
         let ai_request = ai.request(core.settings()?, mode)?;
+        crate::chat_images::validate(&images, ai_request.supports_images())?;
         let mut active = jobs.0.lock().map_err(error)?;
         if active.len() >= MAX_REQUESTS && !active.contains_key(&chat_id) {
             return Err(
@@ -1134,6 +1160,7 @@ pub async fn send_chat_message(
             include_overview,
             scope_project_ids: scope_project_ids.unwrap_or_default(),
             ai_request,
+            images,
         };
         let activity = Arc::new(ChatActivity::default());
         let handle = tauri::async_runtime::spawn(run_request(
@@ -1680,6 +1707,49 @@ mod tests {
             .as_str()
             .is_some_and(|text| text.contains("Application file-action receipts")
                 && text.contains("applied"))));
+    }
+
+    #[test]
+    fn simultaneous_projects_keep_file_changes_and_stops_in_the_originating_chat() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("projects");
+        for name in ["Alpha", "Beta"] {
+            fs::create_dir_all(source.join(name)).unwrap();
+        }
+        let core = Core::new(temp.path().join("data")).unwrap();
+        let projects = core.add_source(source.to_str().unwrap()).unwrap().projects;
+        let start = |project: &Project| {
+            assistant_actions::save_access(&core, &project.id, AccessMode::Full).unwrap();
+            let chat = create(&core, Some(&project.id)).unwrap();
+            let (reply, _) = begin(&core, &chat.id, Some(&project.id), &project.name).unwrap();
+            (chat.id, reply)
+        };
+        let a = &projects[0];
+        let b = &projects[1];
+        let (first, reply_a) = start(a);
+        let (second, reply_b) = start(b);
+        let proposed = || {
+            Ok(AssistantCompletion {
+                content: "File proposal".into(),
+                writes: vec![assistant_actions::WriteProposal {
+                    path: "result.md".into(),
+                    content: "Approved in the original project".into(),
+                }],
+            })
+        };
+        assert!(stop(&core, &first, Some(&b.id)).is_err());
+        assert!(!finish_completion(&core, &first, &reply_a, Some(&b.id), proposed()).unwrap());
+        assert!(finish_completion(&core, &first, &reply_a, Some(&a.id), proposed()).unwrap());
+        assert!(
+            thread(&core.db().unwrap(), &second, Some(&b.id))
+                .unwrap()
+                .chat
+                .pending
+        );
+        stop(&core, &second, Some(&b.id)).unwrap();
+        assert!(!finish_completion(&core, &second, &reply_b, Some(&b.id), proposed()).unwrap());
+        assert!(source.join(&a.name).join("result.md").exists());
+        assert!(!source.join(&b.name).join("result.md").exists());
     }
 
     #[test]

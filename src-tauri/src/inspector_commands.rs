@@ -359,7 +359,11 @@ pub(crate) async fn apply_project_overview(
 }
 
 #[cfg(windows)]
-async fn confirm(window: &WebviewWindow, title: &str, description: String) -> Result<bool, String> {
+pub(crate) async fn confirm(
+    window: &WebviewWindow,
+    title: &str,
+    description: String,
+) -> Result<bool, String> {
     use std::ffi::c_void;
 
     #[link(name = "user32")]
@@ -390,7 +394,11 @@ async fn confirm(window: &WebviewWindow, title: &str, description: String) -> Re
 }
 
 #[cfg(not(windows))]
-async fn confirm(window: &WebviewWindow, title: &str, description: String) -> Result<bool, String> {
+pub(crate) async fn confirm(
+    window: &WebviewWindow,
+    title: &str,
+    description: String,
+) -> Result<bool, String> {
     use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
 
     Ok(AsyncMessageDialog::new()

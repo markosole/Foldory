@@ -29,7 +29,7 @@ import {
   refreshAiPreferences,
   useAiPreferences,
   cacheProviderCatalog,
-  type AiModel,
+  type Catalog as ProviderCatalog,
   type CloudProvider,
   type ModelChoice,
   type Provider,
@@ -435,14 +435,10 @@ function SourcesStep({ data, busy, run, onRefresh, onNext }: StepProps) {
   );
 }
 
-type ProviderCatalog = {
-  connection: "ready" | "signIn" | "missing" | "setup" | "unavailable";
-  models: AiModel[];
-  detail: string | null;
-};
 const providerInstructions: Record<CloudProvider, string> = {
   codex: "https://learn.chatgpt.com/docs/cli",
   cursor: "https://cursor.com/docs/cli/overview",
+  grok: "https://docs.grok.com/build/overview",
   claude: "https://code.claude.com/docs/en/quickstart",
 };
 
@@ -639,30 +635,30 @@ function AiStep({ data, busy, run, onRefresh, onNext }: StepProps) {
           role="group"
           aria-label="Choose AI provider"
         >
-          {(["claude", "codex", "cursor", "local", "custom"] as const).map(
-            (id) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={provider === id}
-                className={provider === id ? "selected" : ""}
-                onClick={() => choose(id)}
-              >
-                <ProviderIcon provider={id} />
-                <strong>{id === "codex" ? "Codex" : providerLabels[id]}</strong>
-                <small>
-                  {id === "local"
-                    ? "On your computer"
-                    : id === "custom"
-                      ? "Your endpoint"
-                      : "Provider sign-in"}
-                </small>
-                {provider === id && (
-                  <Check className="onboarding-provider-check" size={13} />
-                )}
-              </button>
-            ),
-          )}
+          {(
+            ["claude", "codex", "cursor", "grok", "local", "custom"] as const
+          ).map((id) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={provider === id}
+              className={provider === id ? "selected" : ""}
+              onClick={() => choose(id)}
+            >
+              <ProviderIcon provider={id} />
+              <strong>{id === "codex" ? "Codex" : providerLabels[id]}</strong>
+              <small>
+                {id === "local"
+                  ? "On your computer"
+                  : id === "custom"
+                    ? "Your endpoint"
+                    : "Provider sign-in"}
+              </small>
+              {provider === id && (
+                <Check className="onboarding-provider-check" size={13} />
+              )}
+            </button>
+          ))}
         </div>
         {provider && (
           <div className="onboarding-connection">
@@ -744,7 +740,7 @@ function AiStep({ data, busy, run, onRefresh, onNext }: StepProps) {
               <>
                 <p className="settings-help">
                   {provider === "claude"
-                    ? "Claude Code runs in its own terminal and uses its CLI sign-in. Choose models there with /model. Codex, Cursor, LM Studio and Custom also work inside the app."
+                    ? "Claude Code runs in its own terminal and uses its CLI sign-in. Choose models there with /model. Codex, Cursor, Grok, LM Studio and Custom also work inside the app."
                     : "Sign in with your provider account. The app opens the supported authentication flow; return here and check the connection after signing in."}
                 </p>
                 <div className="onboarding-inline-actions">
@@ -803,12 +799,14 @@ function AiStep({ data, busy, run, onRefresh, onNext }: StepProps) {
                 <strong>
                   {catalog.connection === "ready"
                     ? `Connected · ${catalog.models.length} models available`
-                    : catalog.connection === "signIn"
-                      ? "Sign-in required"
-                      : catalog.connection === "missing" ||
-                          catalog.connection === "setup"
-                        ? "Install the provider CLI to continue"
-                        : "Could not connect — you can retry or set up later"}
+                    : catalog.connection === "disconnected"
+                      ? "Disconnected from Foldory. Sign in to reconnect."
+                      : catalog.connection === "signIn"
+                        ? "Sign-in required"
+                        : catalog.connection === "missing" ||
+                            catalog.connection === "setup"
+                          ? "Install the provider CLI to continue"
+                          : "Could not connect — you can retry or set up later"}
                 </strong>
                 {catalog.detail && <p>{catalog.detail}</p>}
               </div>

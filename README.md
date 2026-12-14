@@ -40,8 +40,9 @@ Use it to browse project files, keep metadata, search across your work, edit doc
 - **Keep your existing structure.** Work directly with folders on your local drives.
 - **Find anything quickly.** Search project names, paths, file names, and indexed text with `Ctrl K`.
 - **Read and edit in place.** Preview Markdown, images, CSV, Excel, and Word files; edit supported text files with autosave and conflict checks.
-- **Stay close to your tools.** Open projects in Explorer, PowerShell, Command Prompt, Cursor, Claude, Codex, or a custom launcher.
-- **See project context.** View the current Git branch, working-tree status, and recent commits without changing the repository.
+- **Stay close to your tools.** Open projects in Explorer, PowerShell, Command Prompt, Cursor, Grok CLI, Claude, Codex, or a custom launcher. Configure **Open with** by extension and menu location in Tools & launchers.
+- **See project context.** Pick a detected Git repository, explore its working tree and browse local or remote-tracking branch history without changing branches.
+- **Work across projects.** Paste images into a vision-enabled Assistant, follow streamed responses, and switch projects while requests finish. Keep Foldory open for background work.
 - **Choose how AI is used.** Connect local models, installed CLIs, or API providers and explicitly control which project files they can access.
 
 ## Local by default
@@ -167,7 +168,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib updates::tests::l
 
 ## Current scope
 
-Foldory is currently a single-user Windows application. Git support is read-only, cloud sync is not included, and the Assistant can only write approved UTF-8 text files inside the active project. Project folders should still be backed up normally.
+Foldory is currently a single-user Windows application. Git support is read-only, cloud sync is not included, and the Assistant can only write UTF-8 text files under the originating project's access rules. Project folders should still be backed up normally.
 
 ---
 

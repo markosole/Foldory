@@ -142,35 +142,6 @@
 .ai-connection-page .ai-provider-section > h3 {
   margin-top: 0;
 }
-.ai-provider-monogram {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  flex: none;
-  border-radius: 4px;
-  background: #30383b;
-  color: #d7e4e5;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
-}
-.ai-provider-monogram.gemini {
-  color: #aac5ff;
-  background: #2b3550;
-}
-.ai-provider-monogram.deepseek {
-  color: #a6baff;
-  background: #293654;
-}
-.ai-provider-monogram.groq {
-  color: #f2baa1;
-  background: #4b342e;
-}
-.ai-provider-monogram.mistral {
-  color: #f4c47b;
-  background: #493b28;
-}
 .ai-endpoint-tabs {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -194,7 +165,7 @@
     border-color 120ms ease,
     background 120ms ease;
 }
-.ai-endpoint-tab > span:not(.ai-provider-monogram):not(.ai-endpoint-dot) {
+.ai-endpoint-tab > span:not(.ai-endpoint-dot) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

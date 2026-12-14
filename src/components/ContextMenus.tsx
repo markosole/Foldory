@@ -10,16 +10,18 @@ import {
   type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { ChevronRight } from "lucide-react";
 import "./project-context-menu.css";
 
-export interface MenuAction {
+interface MenuItem {
   label: string;
-  run: () => void | Promise<unknown>;
   disabled?: boolean;
   shortcut?: string;
   icon?: ReactNode;
   section?: string;
 }
+type Command = MenuItem & { run: () => void | Promise<unknown> };
+export type MenuAction = Command | (MenuItem & { submenu: Command[] });
 interface MenuState {
   x: number;
   y: number;
@@ -140,7 +142,40 @@ export default function ContextMenus({
               label: "Paste",
               shortcut: "Ctrl+V",
               disabled: textInput.readOnly || textInput.disabled,
-              run: async () => replace(await navigator.clipboard.readText()),
+              run: async () => {
+                const draft = textInput.dataset.imagePaste;
+                if (draft !== undefined && navigator.clipboard.read) {
+                  const data = new DataTransfer();
+                  for (const item of await navigator.clipboard.read()) {
+                    const type = item.types.find((type) =>
+                      type.startsWith("image/"),
+                    );
+                    if (type)
+                      data.items.add(
+                        new File([await item.getType(type)], "clipboard", {
+                          type,
+                        }),
+                      );
+                  }
+                  if (
+                    !textInput.isConnected ||
+                    draft !== textInput.dataset.imagePaste
+                  )
+                    return;
+                  if (data.files.length) {
+                    restore();
+                    textInput.dispatchEvent(
+                      new ClipboardEvent("paste", {
+                        bubbles: true,
+                        cancelable: true,
+                        clipboardData: data,
+                      }),
+                    );
+                    return;
+                  }
+                }
+                replace(await navigator.clipboard.readText());
+              },
             },
             {
               label: "Select all",
@@ -201,7 +236,9 @@ export default function ContextMenus({
       value={(event, label, items) => {
         event.preventDefault();
         event.stopPropagation();
-        const trigger = event.currentTarget;
+        const trigger =
+          (event.target as Element).closest<HTMLElement>("button") ??
+          event.currentTarget;
         const rect = trigger.getBoundingClientRect();
         setMenu({
           x: event.clientX || rect.left,
@@ -235,9 +272,33 @@ function ActionMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: menu.x, top: menu.y });
+  const [child, setChild] = useState<{
+    trigger: HTMLButtonElement;
+    item: MenuItem & { submenu: Command[] };
+    focus: boolean;
+  } | null>(null);
+  const flyout = useRef<HTMLDivElement>(null);
+  const hideTimer = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    window.clearTimeout(hideTimer.current);
+    if (!child || !flyout.current || !ref.current) return;
+    const panel = flyout.current;
+    const { width, height } = panel.getBoundingClientRect();
+    const parent = ref.current.getBoundingClientRect();
+    const left =
+      parent.right + width <= innerWidth - 8
+        ? parent.right - 2
+        : Math.max(8, parent.left - width + 2);
+    panel.style.left = `${left}px`;
+    panel.style.top = `${Math.max(8, Math.min(child.trigger.getBoundingClientRect().top - 6, innerHeight - height - 8))}px`;
+    if (child.focus)
+      panel.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    return () => window.clearTimeout(hideTimer.current);
+  }, [child]);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useLayoutEffect(() => {
+    setChild(null);
     const box = ref.current!.getBoundingClientRect();
     setPosition({
       left: Math.max(8, Math.min(menu.x, innerWidth - box.width - 8)),
@@ -263,6 +324,66 @@ function ActionMenu({
       window.removeEventListener("blur", close);
     };
   }, [menu]);
+  function renderAction(item: MenuAction, index: number) {
+    const expanded = child?.item === item;
+    return (
+      <Fragment key={index}>
+        {item.section && (
+          <div className="launcher-menu-label">{item.section}</div>
+        )}
+        <button
+          role="menuitem"
+          disabled={item.disabled}
+          aria-haspopup={"submenu" in item ? "menu" : undefined}
+          aria-expanded={"submenu" in item ? expanded : undefined}
+          onMouseEnter={(event) => {
+            window.clearTimeout(hideTimer.current);
+            if (flyout.current?.contains(event.currentTarget)) return;
+            if (!item.disabled && "submenu" in item)
+              setChild({ trigger: event.currentTarget, item, focus: false });
+            else if (child) {
+              // Let the pointer cross adjacent rows on the way to the flyout.
+              hideTimer.current = window.setTimeout(() => {
+                if (flyout.current?.contains(document.activeElement))
+                  child.trigger.focus({ preventScroll: true });
+                setChild(null);
+              }, 250);
+            }
+          }}
+          onKeyDown={(event) => {
+            if ("submenu" in item && event.key === "ArrowRight") {
+              event.preventDefault();
+              setChild({ trigger: event.currentTarget, item, focus: true });
+            }
+          }}
+          onClick={(event) => {
+            if ("submenu" in item) {
+              setChild({ trigger: event.currentTarget, item, focus: true });
+              return;
+            }
+            onClose();
+            menu.trigger.focus({ preventScroll: true });
+            try {
+              Promise.resolve(item.run()).catch((error) =>
+                onError(String(error)),
+              );
+            } catch (error) {
+              onError(String(error));
+            }
+          }}
+        >
+          {item.icon}
+          <span>{item.label}</span>
+          {item.shortcut && (
+            <span className="context-shortcut">{item.shortcut}</span>
+          )}
+          {"submenu" in item && (
+            <ChevronRight className="context-shortcut" size={14} />
+          )}
+        </button>
+      </Fragment>
+    );
+  }
   return createPortal(
     <div
       ref={ref}
@@ -270,11 +391,19 @@ function ActionMenu({
       role="menu"
       aria-label={menu.label}
       style={position}
+      onScroll={() => setChild(null)}
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
       }}
       onKeyDown={(event) => {
+        if (child && ["Escape", "ArrowLeft"].includes(event.key)) {
+          event.preventDefault();
+          event.stopPropagation();
+          child.trigger.focus({ preventScroll: true });
+          setChild(null);
+          return;
+        }
         if (["Escape", "Tab"].includes(event.key)) {
           event.preventDefault();
           event.stopPropagation();
@@ -285,9 +414,11 @@ function ActionMenu({
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
           return;
         event.preventDefault();
+        const panel = (event.target as Element).closest('[role="menu"]')!;
+        if (panel === ref.current) setChild(null);
         const items = Array.from(
-          ref.current!.querySelectorAll<HTMLButtonElement>(
-            "button:not(:disabled)",
+          panel.querySelectorAll<HTMLButtonElement>(
+            ":scope > button:not(:disabled)",
           ),
         );
         const current = items.indexOf(
@@ -302,38 +433,22 @@ function ActionMenu({
                   (event.key === "ArrowDown" ? 1 : -1) +
                   items.length) %
                 items.length;
-        items[next]?.focus({ preventScroll: true });
+        items[next]?.focus();
       }}
     >
       <div className="context-project-name">{menu.label}</div>
-      {menu.actions.map((item) => (
-        <Fragment key={item.label}>
-          {item.section && (
-            <div className="launcher-menu-label">{item.section}</div>
-          )}
-          <button
-            role="menuitem"
-            disabled={item.disabled}
-            onClick={() => {
-              onClose();
-              menu.trigger.focus({ preventScroll: true });
-              try {
-                Promise.resolve(item.run()).catch((error) =>
-                  onError(String(error)),
-                );
-              } catch (error) {
-                onError(String(error));
-              }
-            }}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-            {item.shortcut && (
-              <span className="context-shortcut">{item.shortcut}</span>
-            )}
-          </button>
-        </Fragment>
-      ))}
+      {menu.actions.map(renderAction)}
+      {child && (
+        <div
+          ref={flyout}
+          className="project-context-menu"
+          role="menu"
+          aria-label={child.item.label}
+          onMouseEnter={() => window.clearTimeout(hideTimer.current)}
+        >
+          {child.item.submenu.map(renderAction)}
+        </div>
+      )}
     </div>,
     menu.trigger.closest("dialog[open]") ?? document.body,
   );

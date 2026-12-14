@@ -458,6 +458,15 @@ kbd {
   flex: 0 1 auto;
   max-height: 44%;
 }
+.sidebar-running {
+  flex: 0 1 auto;
+  max-height: 35%;
+  overflow: auto;
+}
+.project-chat-running {
+  color: #a5dfbf;
+  margin-left: auto;
+}
 .sidebar-pinned {
   display: flex;
   flex: 1 1 auto;

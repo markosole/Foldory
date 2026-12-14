@@ -7,6 +7,13 @@ import {
   type ModelChoice,
   type useModelChoice,
 } from "../ai";
+import grokLogo from "../assets/grok.svg";
+import groqLogo from "../assets/groq.svg";
+import openrouterLogo from "../assets/openrouter.svg";
+import geminiLogo from "../assets/gemini-color.svg";
+import ollamaLogo from "../assets/ollama.svg";
+import mistralLogo from "../assets/mistral-color.svg";
+import deepseekLogo from "../assets/deepseek-color.svg";
 import chatgptLogo from "../assets/chatgpt.png";
 import claudeLogo from "../assets/claude.png";
 import cursorLogo from "../assets/cursor.png";
@@ -22,7 +29,15 @@ import {
 } from "../aiProviders";
 
 // Provider icons from the official ChatGPT and Claude sites and the Cursor brand kit.
-const logos: Partial<Record<Provider, string>> = {
+const logos: Record<Exclude<Provider, "custom">, string> = {
+  grok: grokLogo,
+  groq: groqLogo,
+  openrouter: openrouterLogo,
+  gemini: geminiLogo,
+  ollama: ollamaLogo,
+  mistral: mistralLogo,
+  deepseek: deepseekLogo,
+
   local: lmStudioLogo,
   unsloth: unslothLogo,
   codex: chatgptLogo,
@@ -32,18 +47,10 @@ const logos: Partial<Record<Provider, string>> = {
 };
 
 export function ProviderIcon({ provider }: { provider: Provider }) {
-  return logos[provider] ? (
-    <img className="ai-provider-icon" src={logos[provider]} alt="" />
-  ) : provider === "custom" ? (
+  return provider === "custom" ? (
     <Code2 size={16} aria-hidden="true" />
   ) : (
-    <span className={`ai-provider-monogram ${provider}`} aria-hidden="true">
-      {provider === "openrouter"
-        ? "OR"
-        : provider === "deepseek"
-          ? "DS"
-          : providerLabels[provider].charAt(0)}
-    </span>
+    <img className="ai-provider-icon" src={logos[provider]} alt="" />
   );
 }
 
@@ -65,7 +72,7 @@ export default function AiModelPicker({
   const { choices, choice, mode, prefs } = model;
   const providers: ModelChoice["provider"][] = endpointsOnly
     ? endpointProviders
-    : ["codex", "cursor", ...endpointProviders];
+    : ["codex", "cursor", "grok", ...endpointProviders];
   const connected = (provider: ModelChoice["provider"]) => {
     if (isEndpointProvider(provider)) {
       const endpoint = endpointSettings(settings, provider);

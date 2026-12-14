@@ -50,8 +50,15 @@
   color: #d6dbe3;
 }
 .project-context-menu > button:hover:not(:disabled),
+.project-context-menu > button[aria-expanded="true"],
 .project-context-menu > button:focus-visible {
   background: #3a3d44;
+}
+.project-context-menu > button > span:first-of-type {
+  overflow-wrap: anywhere;
+}
+.project-context-menu > button > svg {
+  flex-shrink: 0;
 }
 .context-colors {
   display: flex;

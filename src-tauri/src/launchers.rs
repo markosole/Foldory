@@ -18,13 +18,15 @@ pub fn parse_launcher_id(id: &str) -> Option<(&str, &str)> {
         return Some(("cursor", "desktop"));
     }
     let (provider, mode) = id.split_once('-')?;
-    (["cursor", "claude", "codex"].contains(&provider) && ["desktop", "cli"].contains(&mode))
+    ((["cursor", "claude", "codex"].contains(&provider) && ["desktop", "cli"].contains(&mode))
+        || (provider == "grok" && mode == "cli"))
         .then_some((provider, mode))
 }
 
 fn provider(id: &str) -> Provider {
     match id {
         "cursor" => Provider::Cursor,
+        "grok" => Provider::Grok,
         "claude" => Provider::Claude,
         _ => Provider::Codex,
     }
@@ -83,7 +85,7 @@ fn protocol_installed(_scheme: &str) -> bool {
 }
 
 pub fn detect() -> Detection {
-    ["cursor", "claude", "codex"]
+    ["cursor", "claude", "codex", "grok"]
         .into_iter()
         .map(|id| {
             (
@@ -92,7 +94,7 @@ pub fn detect() -> Detection {
                     desktop: if id == "cursor" {
                         cursor_desktop().is_some()
                     } else {
-                        protocol_installed(id)
+                        id != "grok" && protocol_installed(id)
                     },
                     cli: ai_cli::launcher_command(provider(id)).is_some(),
                 },
@@ -124,6 +126,7 @@ fn desktop_url(id: &str, root: &Path) -> Result<url::Url, String> {
 pub fn launch(id: &str, mode: &str, root: &Path) -> Result<(), String> {
     let label = match id {
         "cursor" => "Cursor",
+        "grok" => "Grok",
         "claude" => "Claude",
         "codex" => "Codex",
         _ => return Err("Unknown supported tool.".into()),
@@ -190,6 +193,8 @@ mod tests {
 
     #[test]
     fn supported_ids_do_not_capture_custom_tools() {
+        assert_eq!(parse_launcher_id("grok-cli"), Some(("grok", "cli")));
+        assert_eq!(parse_launcher_id("grok-desktop"), None);
         assert_eq!(parse_launcher_id("cursor"), Some(("cursor", "desktop")));
         assert_eq!(parse_launcher_id("claude-cli"), Some(("claude", "cli")));
         assert!(parse_launcher_id("codex-desktop-extra").is_none());
@@ -199,7 +204,11 @@ mod tests {
     #[test]
     fn installed_tools_can_be_detected_without_launching_them() {
         let detected = detect();
-        assert_eq!(detected.len(), 3);
+        assert_eq!(
+            detected.keys().copied().collect::<Vec<_>>(),
+            ["claude", "codex", "cursor", "grok"]
+        );
+        assert!(!detected["grok"].desktop);
         eprintln!("Detected launchers: {detected:?}");
     }
 }

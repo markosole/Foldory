@@ -687,6 +687,13 @@
           sent when you use an AI action. Connection checks fetch provider model
           catalogs. Search, editing and library organization work without AI.
         </p>
+        <p>
+          In Subscription providers, <strong>Disconnect</strong> blocks new
+          requests from Foldory. It preserves model choices and leaves the CLI’s
+          credentials and independent project launchers alone. Use
+          <strong>Reconnect</strong> to enable it again or
+          <strong>Reauthenticate</strong> to renew the current sign-in.
+        </p>
         <div class="help-table-scroll">
           <table>
             <thead>
@@ -712,6 +719,18 @@
                   provider action.
                 </td>
                 <td>Choose from available models or provider default.</td>
+              </tr>
+              <tr>
+                <td>Grok</td>
+                <td>
+                  For the new Grok Build CLI, use Installation instructions on
+                  the Grok card. Refresh after installation and sign in through
+                  Foldory. Keep Cursor selected for the legacy CLI.
+                </td>
+                <td>
+                  Choose a listed model or use the provider default. Grok and
+                  the Groq API have separate accounts and settings.
+                </td>
               </tr>
               <tr>
                 <td>Claude Code</td>
@@ -797,7 +816,30 @@
           The global Assistant sees the project catalog. A project’s
           <strong>Assistant</strong> tab works in that project and can be pinned
           alongside Files. Choose the provider/model, then type a message.
-          <kbd>Enter</kbd> sends; <kbd>Shift Enter</kbd> adds a line.
+          <kbd>Enter</kbd> sends and <kbd>Shift Enter</kbd> adds a line.
+        </p>
+        <p>
+          <strong>Paste screenshots.</strong> Use <kbd>Ctrl V</kbd> in the
+          message box with a vision model on a compatible API or local server,
+          Codex, or a Grok CLI that reports image support. The legacy Cursor
+          connection accepts text only. Preview or remove up to four PNG, JPEG
+          or WebP images (5 MiB combined). Check the destination before sending.
+          Foldory sends images with that message only and saves a text receipt
+          in history. Paste them again for a later question.
+        </p>
+        <p>
+          <strong>Switch projects while a reply is running.</strong> The sidebar
+          marks projects with an active Assistant. Up to eight requests can be
+          pending across conversations. Requests sharing a subscription profile
+          wait their turn. Return to the original chat to read the reply, stop
+          the request or review proposed changes. Automatic writes follow that
+          project's access mode even while you work elsewhere. Keep Foldory open
+          until the work finishes.
+        </p>
+        <p>
+          The live preview shows recent output when the provider streams it.
+          Scroll up to pause following new text. Some providers send only a
+          final answer. File changes are processed after a complete response.
         </p>
         <p>
           In the global Assistant, use <strong>+</strong> to add more context to
@@ -1002,22 +1044,39 @@
             <p>
               Open Explorer, Command Prompt or PowerShell in a project or nested
               folder. <strong>Settings → Tools &amp; launchers</strong> detects
-              Cursor, Claude and Codex; enable desktop and CLI variants
-              separately.
+              Cursor, Claude, Codex and the Grok CLI. Enable each installed
+              desktop or CLI launcher separately.
             </p>
             <p>
-              Custom tools use an executable and JSON argument list.
-              <code>{{project}}</code> becomes the project-path argument.
-              Example: <code>["{{project}}"]</code>.
+              Right-click a file in the explorer, a file tab or a search result
+              and choose <strong>Open with</strong>. Notepad handles common text
+              types. Command Prompt runs <code>.bat</code> and
+              <code>.cmd</code> files after confirmation. Only run scripts you
+              trust. Change the extensions or menu locations in
+              <strong>Tools &amp; launchers → Open with</strong>.
+            </p>
+            <p>
+              Under <strong>Custom tools → Add tool</strong>, choose an app
+              executable, select menu locations and list extensions such as
+              <code>txt, md</code> or <code>*</code> for all files. File
+              arguments must include <code>{{file}}</code> once, for example
+              <code>["--view", "{{file}}"]</code>. Use separate arguments for
+              <code>{{folder}}</code> (the file’s folder) or
+              <code>{{project}}</code> (the project root). For project and
+              folder launches, <code>{{project}}</code> means the selected
+              folder.
             </p>
           </div>
           <div class="help-card">
             <h3>Git at a glance</h3>
             <p>
-              The Git tab shows the branch, bounded status and recent commits.
-              Install Git for Windows and use projects whose folder is the
-              repository root. Perform commits, pushes and branch changes in
-              your Git tools.
+              Install Git for Windows, then open the Git tab. Pick a repository
+              in the project or its subfolders. Refresh scans for new
+              repositories and reloads Git status. Expand folders to see changed
+              paths. Pick a local or remote branch under Recent commits to
+              browse its history without switching branches. Hover over a commit
+              or expand it to read the full message. Use your Git tools to
+              commit or push.
             </p>
           </div>
         </div>
@@ -1066,7 +1125,7 @@
               </tr>
               <tr>
                 <td>Tools &amp; launchers</td>
-                <td>Detected apps and custom executable/argument lists.</td>
+                <td>Detected apps, Open with associations and custom tools.</td>
               </tr>
               <tr>
                 <td>Integrations</td>
@@ -1180,10 +1239,10 @@
           <p>
             For local endpoints, start the server, load a model, check the API
             prefix and key, then Save &amp; test again. Other hosts need HTTPS.
-            For Codex/Cursor/Claude, install the supported CLI, sign in and
-            Check connection after returning. A reachable server can still
-            return an empty list; enter its model ID if known. AI setup can
-            always be skipped.
+            For Codex, Cursor, Grok or Claude, install the supported CLI, sign
+            in and Check connection after returning. A reachable server can
+            still return an empty list; enter its model ID if known. AI setup
+            can always be skipped.
           </p>
         </details>
         <details>

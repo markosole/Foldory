@@ -38,6 +38,14 @@ export interface Tool {
   name: string;
   executable: string;
   args: string[];
+  folders?: boolean;
+  file?: FileRule;
+}
+export type FileToolLocation = "explorer" | "tabs" | "search";
+export interface FileRule {
+  extensions: string[];
+  locations: FileToolLocation[];
+  args?: string[];
 }
 export interface InspectorProfile {
   id: string;
@@ -70,7 +78,7 @@ export interface AiEndpointSettings {
   model: string;
   hasKey: boolean;
 }
-export type SupportedToolId = "cursor" | "claude" | "codex";
+export type SupportedToolId = "cursor" | "claude" | "codex" | "grok";
 export interface SupportedToolSettings {
   enabled: boolean;
   desktop: boolean;
@@ -131,6 +139,7 @@ export interface Settings {
   files?: FileSettings;
   indexing?: IndexSettings;
   tools: Tool[];
+  openWith?: { notepad: FileRule; batch: FileRule };
   supportedTools?: Partial<Record<SupportedToolId, SupportedToolSettings>>;
   aiBaseUrl: string;
   aiModel: string;
@@ -250,17 +259,29 @@ export interface SearchResult {
   depth: number;
   matchKind: string;
 }
+export interface GitRepositories {
+  paths: string[];
+  partial: boolean;
+}
+export interface GitChange {
+  status: string;
+  path: string;
+  previousPath: string | null;
+}
 export interface GitCommit {
   hash: string;
   author: string;
   date: string;
   subject: string;
+  message: string;
 }
 export interface GitInfo {
   available: boolean;
   isRepo: boolean;
   branch: string;
-  changes: string[];
+  branches: string[];
+  branchesLimited: boolean;
+  changes: GitChange[];
   commits: GitCommit[];
   message: string;
 }

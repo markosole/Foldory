@@ -46,7 +46,7 @@ import { beforeNavigate } from "./navigation";
 import { useStoredBoolean } from "./useStoredState";
 import { integrationsApi } from "./integrations/api";
 import type { Integration, IntegrationManifest } from "./integrations/types";
-import { useChatScope } from "./useChatScope";
+import { useChatScope, useRunningChatProjects } from "./useChatScope";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -212,6 +212,7 @@ export default function App() {
     267,
   );
   const globalAssistant = useChatScope(null);
+  const runningProjects = useRunningChatProjects();
   const globalPending = globalAssistant.chats.some((chat) => chat.pending);
   const sidebarSearch = useRef<HTMLInputElement>(null);
   const libraryScroll = useRef<HTMLDivElement>(null);
@@ -545,6 +546,9 @@ export default function App() {
   const pinned = sidebarProjects.filter(
     (project) => project.pinned && matchesProject(project, filter),
   );
+  const backgroundProjects = sidebarProjects.filter(
+    (project) => !project.pinned && runningProjects.has(project.id),
+  );
   const recent = useMemo(
     () =>
       sidebarProjects
@@ -639,7 +643,7 @@ export default function App() {
     data.projects.find((project) => project.id === contextAnchor.projectId);
   const renderProject = (
     project: Project,
-    location: "pinned" | "recent" | "library",
+    location: "pinned" | "recent" | "library" | "running",
   ) => {
     const isLibraryRow = location === "library";
     const isRevealed = isLibraryRow && revealedProject?.id === project.id;
@@ -649,7 +653,11 @@ export default function App() {
         key={project.id}
         ref={isRevealed ? focusRevealedProject : undefined}
         data-project-id={isLibraryRow ? project.id : undefined}
-        title={project.path}
+        title={
+          runningProjects.has(project.id)
+            ? `Assistant running · ${project.path}`
+            : project.path
+        }
         aria-haspopup="menu"
         className={`sidebar-project${isActive ? " active" : ""}${isRevealed ? " revealed" : ""}`}
         onClick={() => {
@@ -676,6 +684,13 @@ export default function App() {
       >
         <Folder size={16} style={{ color: project.color }} />
         <span>{projectName(project)}</span>
+        {runningProjects.has(project.id) && (
+          <LoaderCircle
+            size={14}
+            className="spin project-chat-running"
+            aria-hidden="true"
+          />
+        )}
         {!project.available && <Circle size={7} className="offline-dot" />}
       </button>
     );
@@ -886,6 +901,14 @@ export default function App() {
               >
                 Integrations unavailable · Retry
               </button>
+            )}
+            {!searchingSidebar && backgroundProjects.length > 0 && (
+              <div className="sidebar-section sidebar-running">
+                <div className="sidebar-section-title">Assistant running</div>
+                {backgroundProjects.map((project) =>
+                  renderProject(project, "running"),
+                )}
+              </div>
             )}
             <div className="sidebar-section sidebar-pinned">
               <div className="sidebar-section-title">

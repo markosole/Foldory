@@ -75,7 +75,7 @@ fn encode<T: Serialize>(value: &T) -> Result<String> {
 fn decode<T: DeserializeOwned>(value: &str) -> Result<T> {
     serde_json::from_str(value).map_err(err)
 }
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let value = path.to_string_lossy().to_string();
     if let Some(tail) = value.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{}", tail)
@@ -355,6 +355,7 @@ impl Core {
         settings.inspector.validate()?;
         settings.files.validate()?;
         crate::indexing::validate_settings(&settings.indexing)?;
+        crate::file_tools::validate(&settings)?;
         if settings.tools.len() > 100
             || settings.tools.iter().any(|t| {
                 t.name.trim().is_empty()
@@ -1555,6 +1556,8 @@ mod tests {
                 name: "Custom".into(),
                 executable: "editor.exe".into(),
                 args: vec![],
+                folders: true,
+                file: None,
             }];
             assert!(core.save_settings(settings.clone()).is_err());
         }

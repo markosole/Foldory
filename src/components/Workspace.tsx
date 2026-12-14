@@ -19,8 +19,6 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
-  GitCommitHorizontal,
-  History,
   LoaderCircle,
   MoreHorizontal,
   PanelLeftClose,
@@ -33,9 +31,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { FileEntry, GitInfo, WorkspaceProps } from "../types";
+import type { FileEntry, WorkspaceProps } from "../types";
 import { api } from "../api";
 import { enabledLaunchers } from "../launchers";
+import { openWithActions } from "./openWith";
 import { beforeNavigate } from "../navigation";
 import { acceptFileDrag, containsFilePath } from "../fileOperations";
 import { useChatScope } from "../useChatScope";
@@ -56,6 +55,7 @@ import DocumentPreview from "./DocumentPreview";
 import Editor from "./Editor";
 import ProjectInspector from "./ProjectInspector";
 import FileTree from "./FileTree";
+import GitView from "./GitView";
 import useFileOperations from "./useFileOperations";
 import { useContextMenu, type MenuAction } from "./ContextMenus";
 import PanelResizeHandle, { usePanelWidth } from "./PanelResizeHandle";
@@ -73,6 +73,7 @@ export default function Workspace({
     settings.files,
   );
   const filesConfig = fileSettings(settings.files);
+  const folderTools = settings.tools.filter((tool) => tool.folders !== false);
   const rememberPositions =
     filesConfig.rememberSession && filesConfig.rememberPositions;
   const {
@@ -248,9 +249,6 @@ export default function Workspace({
   );
   const showMenu = useContextMenu();
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [git, setGit] = useState<GitInfo | null>(null);
-  const [gitBusy, setGitBusy] = useState(false);
-  const [gitError, setGitError] = useState("");
   const [overviewExists, setOverviewExists] = useState<boolean | null>(null);
   const [overviewError, setOverviewError] = useState("");
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -440,10 +438,6 @@ export default function Workspace({
     };
   }, [project.id, directory, tab, refreshVersion]);
 
-  useEffect(() => {
-    if (tab === "git") void loadGit();
-  }, [tab, project.id]);
-
   async function navigate(action: () => void) {
     try {
       await beforeNavigate();
@@ -452,17 +446,6 @@ export default function Workspace({
       onError(
         `Finish saving the current file before navigating. ${String(error)}`,
       );
-    }
-  }
-  async function loadGit() {
-    setGitBusy(true);
-    setGitError("");
-    try {
-      setGit(await api.gitInfo(project.id));
-    } catch (error) {
-      setGitError(String(error));
-    } finally {
-      setGitBusy(false);
     }
   }
   async function refreshFiles() {
@@ -543,6 +526,7 @@ export default function Workspace({
             : navigate(() => openFileTab(path)),
       });
     if (entry && !entry.directory && sources.length === 1) {
+      actions.push(...openWithActions(settings, project.id, path, "explorer"));
       if (openFiles.includes(path)) actions.push(...fileWindowAction(path));
       actions.push(pinFileAction(path));
     }
@@ -731,10 +715,10 @@ export default function Workspace({
                       {tool.name}
                     </button>
                   ))}
-                  {settings.tools.length > 0 && (
+                  {folderTools.length > 0 && (
                     <div className="launcher-menu-label">Custom tools</div>
                   )}
-                  {settings.tools.map((tool) => (
+                  {folderTools.map((tool) => (
                     <button key={tool.id} onClick={() => launch(tool.id)}>
                       <ExternalLink size={15} />
                       {tool.name}
@@ -1215,6 +1199,12 @@ export default function Workspace({
                             aria-haspopup="menu"
                             onContextMenu={(event) =>
                               showMenu(event, `File actions for ${path}`, [
+                                ...openWithActions(
+                                  settings,
+                                  project.id,
+                                  path,
+                                  "tabs",
+                                ),
                                 ...fileWindowAction(path),
                                 pinFileAction(path),
                                 {
@@ -1361,97 +1351,11 @@ export default function Workspace({
             </div>
           )}
           {tab === "git" && (
-            <div className="git-view">
-              <div className="section-heading">
-                <div>
-                  <h2>Repository activity</h2>
-                  <p className="muted">
-                    A read-only view of your working tree and recent commits.
-                  </p>
-                </div>
-                <button
-                  className="button"
-                  disabled={gitBusy}
-                  onClick={() => void loadGit()}
-                >
-                  <RefreshCw size={14} className={gitBusy ? "spin" : ""} />
-                  Refresh
-                </button>
-              </div>
-              {gitError ? (
-                <div className="inline-error" role="alert">
-                  {gitError}
-                </div>
-              ) : gitBusy && !git ? (
-                <div className="workspace-loading">
-                  <LoaderCircle size={19} className="spin" /> Reading Git
-                  repository…
-                </div>
-              ) : git && (!git.available || !git.isRepo) ? (
-                <div className="empty-state">
-                  <GitBranch size={36} />
-                  <h3>
-                    {!git.available
-                      ? "Git is unavailable"
-                      : "No Git repository"}
-                  </h3>
-                  <p>{git.message}</p>
-                </div>
-              ) : (
-                git && (
-                  <>
-                    <div className="git-summary card">
-                      <GitBranch size={19} />
-                      <strong>{git.branch || "Unborn branch"}</strong>
-                      <span className="badge">
-                        {git.changes.length
-                          ? `${git.changes.length} changes`
-                          : "Working tree clean"}
-                      </span>
-                    </div>
-                    {git.message && <p className="muted">{git.message}</p>}
-                    {git.changes.length > 0 && (
-                      <section className="git-changes card">
-                        <h3>Working tree</h3>
-                        {git.changes.map((change, i) => (
-                          <div className="git-change" key={`${i}:${change}`}>
-                            <span className="git-change-code">
-                              {change.slice(0, 2)}
-                            </span>
-                            <code>{change.slice(3) || change}</code>
-                          </div>
-                        ))}
-                      </section>
-                    )}
-                    <section className="git-history">
-                      <h3>
-                        <History size={16} /> Recent commits
-                      </h3>
-                      {!git.commits.length ? (
-                        <p className="muted">There are no commits yet.</p>
-                      ) : (
-                        git.commits.map((commit) => (
-                          <article className="commit-row" key={commit.hash}>
-                            <GitCommitHorizontal size={18} />
-                            <div>
-                              <strong>{commit.subject}</strong>
-                              <p>
-                                {commit.author}
-                                <span>·</span>
-                                {commit.date}
-                              </p>
-                            </div>
-                            <code title={commit.hash}>
-                              {commit.hash.slice(0, 7)}
-                            </code>
-                          </article>
-                        ))
-                      )}
-                    </section>
-                  </>
-                )
-              )}
-            </div>
+            <GitView
+              key={project.id}
+              projectId={project.id}
+              projectName={name}
+            />
           )}
         </div>
         <div
