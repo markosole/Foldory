@@ -82,6 +82,7 @@
   color: #d5bb92;
 }
 .settings-nav {
+  overflow-y: auto;
   width: 224px;
   flex-shrink: 0;
   padding: 31px 17px 20px;
@@ -448,6 +449,30 @@
   font-size: 10px;
   font-weight: 400;
   padding: 6px 9px;
+}
+.custom-tool-icon {
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.tool-icon-editor {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.tool-icon-editor > div {
+  flex: 1 1 155px;
+  font-size: 12px;
+}
+.tool-icon-editor small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.tool-icon-editor [role="alert"] {
+  color: #efb4a7;
+  flex-basis: 100%;
 }
 .custom-tool-row {
   display: flex;

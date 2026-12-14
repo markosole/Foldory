@@ -23,6 +23,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 static CODEX_PROFILE: Mutex<()> = Mutex::const_new(());
+pub(crate) mod codex_storage;
 static GROK_PROFILE: Mutex<()> = Mutex::const_new(());
 static CURSOR_PROFILE: Mutex<()> = Mutex::const_new(());
 
@@ -959,6 +960,9 @@ impl Rpc {
             let message = self.next().await?;
             if message["id"] == id {
                 return message.get("result").cloned().ok_or_else(|| {
+                    if self.provider==Provider::Codex && codex_storage::persistence_error(&message["error"]) {
+                        return codex_storage::ADVICE.into();
+                    }
                     format!("{} could not complete {method}. Check your CLI version, sign-in and selected model.", self.provider.label())
                 });
             }
@@ -1252,7 +1256,12 @@ pub(crate) async fn open(provider: Provider, dir: &Path, sign_in: bool) -> Resul
                     return if success {
                         Ok(())
                     } else {
-                        Err("ChatGPT sign-in did not complete. Try signing in again.".into())
+                        Err(if codex_storage::persistence_error(&event["params"]) {
+                            codex_storage::ADVICE
+                        } else {
+                            "ChatGPT sign-in did not complete. Try signing in again."
+                        }
+                        .into())
                     };
                 }
             }

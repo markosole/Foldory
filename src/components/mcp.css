@@ -1,0 +1,102 @@
+.mcp {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.mcp fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.mcp .field {
+  margin: 12px 0;
+}
+.mcp h3 {
+  font-size: 14px;
+  margin: 17px 0 8px;
+}
+.mcp [role="alert"] {
+  color: #efafa4;
+}
+.mcp small,
+.mcp code {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.mcp-server,
+.mcp-path,
+.mcp-check,
+.mcp-attached {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mcp-server {
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+.mcp-server > div,
+.mcp-path > .field {
+  flex: 1;
+  min-width: 0;
+}
+.mcp-path > .button {
+  margin-top: 20px;
+}
+.mcp-check {
+  padding: 7px 0;
+  cursor: pointer;
+}
+.mcp-check input {
+  accent-color: #a2c2b4;
+}
+.mcp-list {
+  max-height: 180px;
+  overflow: auto;
+  background: #1b1d1f;
+  border-radius: 8px;
+  padding: 8px 14px;
+  border: 1px solid #393d40;
+}
+.mcp-list > div + div {
+  border-top: 1px solid #35393c;
+}
+.mcp-schema {
+  margin: 6px 0;
+  color: #a6c8bc;
+  font-size: 12px;
+}
+.mcp-schema summary {
+  cursor: pointer;
+}
+.mcp pre {
+  background: #16191a;
+  max-height: 220px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 7px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #d4dbd9;
+}
+.mcp textarea {
+  font:
+    12px/1.5 Consolas,
+    monospace;
+  resize: vertical;
+  min-height: 56px;
+}
+.mcp-attached {
+  padding: 6px 10px;
+  color: #afd5c8;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.mcp-attached span {
+  flex: 1;
+}
+.mcp-attached button {
+  flex-shrink: 0;
+}

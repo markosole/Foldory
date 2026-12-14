@@ -88,6 +88,24 @@ async function openFixture(page: Page, seedSidebar = false) {
       },
     };
     const calls: { command: string; args: Record<string, unknown> }[] = [];
+    const mcpServer = {
+      id: "docs",
+      name: "Manuals",
+      revision: "1",
+      executable: "C:/server.exe",
+      args: [],
+      enabled: false,
+      allowed: [] as string[],
+      global: false,
+      projectIds: [] as string[],
+      tools: [
+        {
+          name: "search",
+          description: "Search the manual",
+          inputSchema: { type: "object" },
+        },
+      ],
+    };
     const preferences = JSON.parse(
       sessionStorage.getItem("fixture-ai") ?? "null",
     ) ?? {
@@ -185,6 +203,32 @@ async function openFixture(page: Page, seedSidebar = false) {
         },
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
           calls.push({ command, args });
+          if (command === "mcp_servers")
+            return mcpServer.enabled ? [structuredClone(mcpServer)] : [];
+          if (command === "mcp_discover") return structuredClone(mcpServer);
+          if (command === "mcp_save") {
+            Object.assign(mcpServer, args);
+            return structuredClone(mcpServer);
+          }
+          if (command === "mcp_tools")
+            return mcpServer.enabled &&
+              mcpServer.allowed.includes("search") &&
+              (args.projectId
+                ? mcpServer.projectIds.includes(String(args.projectId))
+                : mcpServer.global)
+              ? [
+                  {
+                    server: mcpServer.name,
+                    id: "docs",
+                    revision: "1",
+                    tool: mcpServer.tools[0],
+                  },
+                ]
+              : [];
+          if (command === "mcp_run") return "Evidence mentioning @private.txt";
+          if (command === "choose_executable") return "C:/editor.exe";
+          if (command === "tool_icon")
+            return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
           if (command === "plugin:event|listen") {
             listeners.set(++nextId, {
               event: String(args.event),
@@ -460,6 +504,12 @@ async function openFixture(page: Page, seedSidebar = false) {
                 "# Source document\n\nMarkdown file content.",
               revision: "fixture-revision",
             };
+          if (command === "read_pdf") {
+            const content = writtenFiles.get(String(args.path));
+            if (!content) throw new Error("Missing PDF.");
+            return Uint8Array.from(atob(content), (c) => c.charCodeAt(0))
+              .buffer;
+          }
           if (command === "read_image" || command === "read_preview_asset") {
             const dataUrl = writtenFiles.get(String(args.path));
             if (!dataUrl?.startsWith("data:image/"))
@@ -2053,7 +2103,7 @@ test("closing a dirty file saves it and a failed save keeps its tab open", async
   ).toBeVisible();
 });
 
-function visualWordPdf() {
+function twoPagePdf() {
   const content = (text: string) => `BT /F1 24 Tf 60 740 Td (${text}) Tj ET`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -2188,7 +2238,7 @@ for (const width of [1440, 960]) {
           ],
         };
       };
-    }, visualWordPdf());
+    }, twoPagePdf());
     await sidebarProject(page).click();
     await page.getByRole("button", { name: "Files", exact: true }).click();
     await page
@@ -5166,4 +5216,270 @@ test("Git discovers repositories and shows scoped trees and branch history", asy
     view.getByText("Adjust navigation", { exact: true }),
   ).toBeVisible();
   await view.screenshot({ path: ".qa/git-clean.png" });
+});
+
+test("MCP access and explicit result sharing across global and project chat", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Settings").click();
+  await button("MCP tools").click();
+  await button("Add server").click();
+  await page.getByLabel("Server name").fill("Manuals");
+  await page.getByLabel("Executable").fill("C:/server.exe");
+  await button("Discover tools").click();
+  await expect(page.getByLabel("Enable server")).not.toBeChecked();
+  await page.getByLabel("Enable server").check();
+  await page.getByRole("checkbox", { name: "search", exact: true }).check();
+  await page
+    .getByRole("checkbox", { name: /^Fixture Project/ })
+    .first()
+    .check();
+  await page.getByRole("dialog").screenshot({ path: ".qa/mcp-grants.png" });
+  await button("Save permissions").click();
+  await button("Global Assistant").click();
+  await button("MCP tools").click();
+  await expect(page.getByText(/No tools available/)).toBeVisible();
+  await button("Cancel").click();
+  await sidebarProject(page).click();
+  await button("Assistant").click();
+  await button("MCP tools").click();
+  await page
+    .getByLabel("Tool arguments (JSON object)")
+    .fill('{"query":"setup"}');
+  await button("Review and run").click();
+  await expect(page.getByText(/Evidence mentioning/)).toBeVisible();
+  expect(await calls(page, "send_chat_message")).toHaveLength(0);
+  await page.getByRole("dialog").screenshot({ path: ".qa/mcp-result.png" });
+  await button("Attach result").click();
+  await expect(button("Remove MCP result")).toBeVisible();
+  expect(await calls(page, "send_chat_message")).toHaveLength(0);
+  const prompt = page.getByRole("textbox", { name: "Your question" });
+  await prompt.fill("Summarize");
+  await prompt.press("Enter");
+  await expect.poll(() => calls(page, "send_chat_message")).toHaveLength(1);
+  expect((await calls(page, "send_chat_message"))[0].args).toMatchObject({
+    projectId: "p0",
+    prompt: "Summarize",
+    sourceIds: [],
+    mcpResult: { text: "Evidence mentioning @private.txt" },
+  });
+  await expect(button("Remove MCP result")).toHaveCount(0);
+  expect((await calls(page, "mcp_run"))[0].args).toMatchObject({
+    projectId: "p0",
+    tool: "search",
+    arguments: { query: "setup" },
+  });
+  await button("Settings").click();
+  await button("MCP tools").click();
+  await button("Permissions").click();
+  await page.getByRole("checkbox", { name: "Global Assistant" }).check();
+  await button("Save permissions").click();
+  await button("Global Assistant").click();
+  await button("MCP tools").click();
+  await page.getByLabel("Tool arguments (JSON object)").fill("[]");
+  await button("Review and run").click();
+  await expect(page.getByRole("alert")).toContainText("JSON object");
+  expect(await calls(page, "mcp_run")).toHaveLength(1);
+  await page.getByLabel("Tool arguments (JSON object)").fill("{}");
+  await button("Review and run").click();
+  await button("Attach result").click();
+  await button("Remove MCP result").click();
+  expect((await calls(page, "mcp_run"))[1].args.projectId).toBeNull();
+  expect(await calls(page, "send_chat_message")).toHaveLength(1);
+});
+
+test("launcher icons support executable detection, override and reset", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Settings").click();
+  await button("Tools & launchers").click();
+  await button("Add tool").click();
+  const form = page.locator(".tool-form");
+  await form.getByLabel("Display name").fill("Editor");
+  await button("Browse executable").click();
+  await expect(form.locator("img.custom-tool-icon")).toBeVisible();
+  await form.getByLabel("Custom icon file").setInputFiles({
+    name: "icon.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  });
+  await expect(button("Use automatic")).toBeVisible();
+  await button("Save tool").click();
+  await expect(page.locator(".custom-tool-row img")).toBeVisible();
+  await page
+    .locator(".custom-tool-row")
+    .getByRole("button", { name: "Edit", exact: true })
+    .click();
+  await button("Use automatic").click();
+  await expect(form.getByText("Automatic icon")).toBeVisible();
+  await button("Save tool").click();
+  await expect(form).toHaveCount(0);
+  const saved = (await calls(page, "save_settings")).map(
+    (c) => (c.args.settings as Settings).tools[0],
+  );
+  expect(saved[0].icon).toMatch(/^data:image\/png;base64,/);
+  expect(saved[1].icon).toBeUndefined();
+  await button("Global Assistant").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+test("subscription action rows align and Codex storage repair requires an explicit click", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.evaluate(() => {
+    const ipc = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (
+            command: string,
+            args?: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    ipc.invoke = async (command, args) => {
+      if (
+        command === "ai_provider_catalog" &&
+        ["codex", "grok"].includes(String(args?.provider))
+      )
+        return {
+          connection: args?.provider === "codex" ? "signIn" : "missing",
+          models: [],
+        };
+      if (command === "open_ai_provider")
+        throw new Error(
+          "Codex could not save encrypted credentials (persist_failed).",
+        );
+      if (command === "repair_codex_storage") return true;
+      return invoke(command, args);
+    };
+  });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("button", { name: "AI connection", exact: true })
+    .click();
+  const grid = page.locator(".ai-provider-grid");
+  await grid.getByText("Sign in", { exact: true }).click();
+  await expect(grid.getByText(/persist_failed/)).toBeVisible();
+  for (const width of [1630, 1040]) {
+    await page.setViewportSize({ width, height: 900 });
+    const rows = await grid
+      .locator(".settings-form-actions")
+      .evaluateAll((actions) =>
+        actions.map((a) => ({
+          top: a.parentElement!.getBoundingClientRect().top,
+          bottom: a.getBoundingClientRect().bottom,
+          sizes: Array.from(
+            a.children,
+            (b) => b.getBoundingClientRect().height,
+          ),
+        })),
+      );
+    expect(rows).toHaveLength(4);
+    expect(new Set(rows.flatMap((r) => r.sizes)).size).toBe(1);
+    for (const row of rows)
+      expect(
+        rows
+          .filter((r) => r.top === row.top)
+          .every((r) => r.bottom === row.bottom),
+      ).toBe(true);
+    await grid.screenshot({ path: ".qa/connection-" + width + ".png" });
+  }
+  await grid.getByText("Repair sign-in storage").click();
+  await expect(grid.getByText(/Encrypted backup saved/)).toBeVisible();
+});
+
+test("Files preview PDF pages without the text editor, including zoom, rotation and recovery", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const seed = (path: string, content: string) =>
+    page.evaluate(
+      async ({ path, content }) => {
+        const ipc = (
+          window as unknown as {
+            __TAURI_INTERNALS__: {
+              invoke: (
+                command: string,
+                args: Record<string, unknown>,
+              ) => Promise<unknown>;
+            };
+          }
+        ).__TAURI_INTERNALS__;
+        await ipc.invoke("write_file", { projectId: "p0", path, content });
+      },
+      { path, content },
+    );
+  const drawing = "Mechanical_Dimensions.pdf";
+  const broken = "Incomplete.PDF";
+  await seed("Docs/" + drawing, twoPagePdf());
+  await seed(
+    "Docs/" + broken,
+    Buffer.from("%PDF-1.4\ntruncated").toString("base64"),
+  );
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await sidebarProject(page).click();
+  await button("Files").click();
+  await button("Expand Docs").click();
+  await button(drawing).click();
+  const canvas = page.locator(".pdf-surface canvas");
+  await expect(canvas).toHaveAttribute("aria-label", "PDF page 1 of 2");
+  await expect(button("Previous PDF page")).toBeDisabled();
+  await expect(button("Show in new window")).toHaveCount(0);
+  expect(
+    await canvas.evaluate((el: HTMLCanvasElement) =>
+      el
+        .getContext("2d")!
+        .getImageData(0, 0, el.width, el.height)
+        .data.some((value) => value < 128),
+    ),
+  ).toBe(true);
+  const initial = (await canvas.boundingBox())!;
+  await button("Next PDF page").click();
+  await expect(canvas).toHaveAttribute("aria-label", "PDF page 2 of 2");
+  await expect(button("Next PDF page")).toBeDisabled();
+  await button("Zoom in PDF").click();
+  await expect
+    .poll(async () => (await canvas.boundingBox())?.width)
+    .toBeGreaterThan(initial.width);
+  await button("Rotate PDF clockwise").click();
+  await expect
+    .poll(async () => (await canvas.boundingBox())?.width)
+    .toBeGreaterThan(initial.height);
+  await button("Fit page").click();
+  const number = page.getByLabel("PDF page number");
+  await number.fill("1");
+  await number.press("Enter");
+  await expect(canvas).toHaveAttribute("aria-label", "PDF page 1 of 2");
+  await page.setViewportSize({ width: 960, height: 640 });
+  await expect
+    .poll(async () => (await canvas.boundingBox())?.width)
+    .toBeLessThan(initial.height);
+  await button(broken).click();
+  await expect(page.getByText("Unable to preview PDF")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Open in default app", exact: true }),
+  ).toBeVisible();
+  await seed("Docs/" + broken, twoPagePdf());
+  await button("Retry PDF").click();
+  await expect(canvas).toHaveAttribute("aria-label", "PDF page 1 of 2");
+  await page.getByRole("tab", { name: new RegExp(drawing) }).click();
+  await expect(canvas).toHaveAttribute("aria-label", "PDF page 1 of 2");
+  expect(
+    (await calls(page, "read_file")).some((c) =>
+      /\.pdf$/i.test(String(c.args.path)),
+    ),
+  ).toBe(false);
+  expect((await calls(page, "read_pdf")).length).toBeGreaterThanOrEqual(4);
 });

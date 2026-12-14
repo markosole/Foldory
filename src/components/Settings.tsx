@@ -27,6 +27,10 @@ import {
 import { api } from "../api";
 import { endpointSettings, withNormalizedEndpoints } from "../ai";
 import SupportedLaunchers from "./SupportedLaunchers";
+import { ToolIcon, ToolIconEditor } from "./ToolIcon";
+import { defaultFileTools } from "./openWith";
+import { DEFAULT_FILE_SETTINGS } from "../fileSettings";
+import { defaultSupportedTools } from "../launchers";
 import {
   BuiltinFileTools,
   CustomFileTool,
@@ -51,6 +55,8 @@ import StarterFilesEditor, { parseStarterFiles } from "./StarterFilesEditor";
 import { useAppDialog } from "./AppDialog";
 import "./settings.css";
 import IntegrationSettings from "../integrations/IntegrationSettings";
+import McpSettings from "./McpSettings";
+import { Cable } from "lucide-react";
 import { beforeNavigate } from "../navigation";
 import FilePreferences from "./FilePreferences";
 import { clearChangedFileViews } from "../fileSettings";
@@ -59,6 +65,7 @@ import HelpPage from "./HelpPage";
 type Section =
   | "files"
   | "integrations"
+  | "mcp"
   | "sources"
   | "indexing"
   | "templates"
@@ -75,10 +82,39 @@ const sections = [
   { id: "tools", label: "Tools & launchers", icon: Terminal },
   { id: "integrations", label: "Integrations", icon: Plug },
   { id: "ai", label: "AI connection", icon: Sparkles },
+  { id: "mcp", label: "MCP tools", icon: Cable },
   { id: "inspector", label: "Project inspector", icon: ScanSearch },
   { id: "general", label: "General", icon: Settings2 },
   { id: "help", label: "How To & Help", icon: BookOpen },
 ] as const;
+
+// Compare editable values, not the order of properties, legacy defaults or
+// credential-presence flags refreshed independently by the native key store.
+function settingsKey(value: AppSettings) {
+  const normalized = withNormalizedEndpoints(value);
+  return JSON.stringify(
+    {
+      ...normalized,
+      aiHasKey: false,
+      aiProviders: normalized.aiProviders!.map((entry) => ({
+        ...entry,
+        hasKey: false,
+      })),
+      autoCheckForUpdates: value.autoCheckForUpdates ?? false,
+      supportedTools: { ...defaultSupportedTools, ...value.supportedTools },
+      files: { ...DEFAULT_FILE_SETTINGS, ...value.files },
+      openWith: value.openWith ?? defaultFileTools,
+    },
+    (_, item) =>
+      item && typeof item === "object" && !Array.isArray(item)
+        ? Object.fromEntries(
+            Object.keys(item)
+              .sort()
+              .map((key) => [key, item[key]]),
+          )
+        : item,
+  );
+}
 
 export default function Settings({
   data,
@@ -101,13 +137,19 @@ export default function Settings({
   const [toolId, setToolId] = useState("");
   const [toolName, setToolName] = useState("");
   const [executable, setExecutable] = useState("");
+  const [icon, setIcon] = useState<string>();
   const [args, setArgs] = useState('["{{project}}"]');
   const [editingTool, setEditingTool] = useState(false);
   const [options, setOptions] = useState(() => toolOptions());
   const templateInitialised = useRef(false);
-  const templateBaseline = useRef("");
+  const [templateBaseline, setTemplateBaseline] = useState("");
   const toolBaseline = useRef("");
   const persistedConfig = JSON.stringify(data.settings);
+  const [savedKey, setSavedKey] = useState(() => settingsKey(data.settings));
+  function acceptSaved(saved: AppSettings) {
+    setSavedKey(settingsKey(saved));
+    setConfig(saved);
+  }
   const previousSettings = useRef(data.settings);
 
   async function runOnboarding() {
@@ -128,22 +170,14 @@ export default function Settings({
   useEffect(() => {
     const previous = previousSettings.current;
     previousSettings.current = data.settings;
-    const withoutKeys = (settings: AppSettings) => {
-      const normalized = withNormalizedEndpoints(settings);
-      return JSON.stringify({
-        ...normalized,
-        aiHasKey: false,
-        aiProviders: normalized.aiProviders!.map((entry) => ({
-          ...entry,
-          hasKey: false,
-        })),
-      });
-    };
+    const previousKey = settingsKey(previous);
+    const incomingKey = settingsKey(data.settings);
+    if (previousKey !== incomingKey) setSavedKey(incomingKey);
     // Saving a credential must not erase the URL/model currently being edited.
     setConfig((current) => {
       if (
-        JSON.stringify(current) === JSON.stringify(previous) ||
-        withoutKeys(previous) !== withoutKeys(data.settings)
+        settingsKey(current) === previousKey ||
+        (previousKey !== incomingKey && settingsKey(current) === incomingKey)
       )
         return data.settings;
       const normalized = withNormalizedEndpoints(current);
@@ -171,7 +205,7 @@ export default function Settings({
     // Onboarding can edit a saved template while Settings stays mounted.
     // Refresh clean forms, but keep any draft the user is still editing.
     const current = JSON.stringify({ name: templateName, directories, files });
-    if (current !== templateBaseline.current || !templateId) return;
+    if (current !== templateBaseline || !templateId) return;
     const saved = data.templates.find((template) => template.id === templateId);
     if (!saved) {
       selectTemplate(data.templates[0]);
@@ -182,7 +216,7 @@ export default function Settings({
       directories: saved.directories.join("\n"),
       files: JSON.stringify(saved.files, null, 2),
     });
-    if (next !== templateBaseline.current) selectTemplate(saved);
+    if (next !== templateBaseline) selectTemplate(saved);
   }, [data.templates]);
   useEffect(() => {
     const currentTemplate = JSON.stringify({
@@ -193,16 +227,16 @@ export default function Settings({
     const currentTool = JSON.stringify({
       name: toolName,
       executable,
+      icon,
       args,
       options,
     });
     const dirty =
-      JSON.stringify(config) !== persistedConfig ||
-      (!!templateBaseline.current &&
-        currentTemplate !== templateBaseline.current) ||
+      settingsKey(config) !== savedKey ||
+      (!!templateBaseline && currentTemplate !== templateBaseline) ||
       (editingTool && currentTool !== toolBaseline.current);
     const listener = (event: Event) => {
-      if (dirty)
+      if (dirty && !(event as CustomEvent).detail.sectionOnly)
         (
           event as CustomEvent<{ promises: Promise<unknown>[] }>
         ).detail.promises.push(
@@ -225,13 +259,15 @@ export default function Settings({
       window.removeEventListener("foldory:before-navigate", listener);
   }, [
     config,
-    persistedConfig,
+    savedKey,
+    templateBaseline,
     templateName,
     directories,
     files,
     editingTool,
     toolName,
     executable,
+    icon,
     args,
     options,
     dialog,
@@ -284,11 +320,13 @@ export default function Settings({
       null,
       2,
     );
-    templateBaseline.current = JSON.stringify({
-      name,
-      directories: dirs,
-      files: starterFiles,
-    });
+    setTemplateBaseline(
+      JSON.stringify({
+        name,
+        directories: dirs,
+        files: starterFiles,
+      }),
+    );
     setTemplateId(template?.id || "");
     setTemplateName(name);
     setDirectories(dirs);
@@ -308,11 +346,13 @@ export default function Settings({
         files: parseStarterFiles(files),
       });
       setTemplateId(result.id);
-      templateBaseline.current = JSON.stringify({
-        name: templateName,
-        directories,
-        files,
-      });
+      setTemplateBaseline(
+        JSON.stringify({
+          name: templateName,
+          directories,
+          files,
+        }),
+      );
       await onRefresh();
     }, "Template saved. It is available when creating a project.");
   }
@@ -325,12 +365,14 @@ export default function Settings({
     toolBaseline.current = JSON.stringify({
       name,
       executable: exec,
+      icon: tool?.icon,
       args: toolArgs,
       options: initialOptions,
     });
     setToolId(tool?.id || "");
     setToolName(name);
     setExecutable(exec);
+    setIcon(tool?.icon);
     setArgs(toolArgs);
     setEditingTool(true);
   }
@@ -353,6 +395,7 @@ export default function Settings({
         id: toolId || crypto.randomUUID(),
         name: toolName.trim(),
         executable: executable.trim(),
+        ...(icon ? { icon } : {}),
         args: parsed,
         ...saveOptions(options),
       };
@@ -360,7 +403,7 @@ export default function Settings({
         ...config,
         tools: [...config.tools.filter((item) => item.id !== tool.id), tool],
       };
-      await api.saveSettings(next);
+      acceptSaved(await api.saveSettings(next));
       setEditingTool(false);
       await onRefresh();
     }, "Tool saved.");
@@ -375,7 +418,7 @@ export default function Settings({
           : {}),
       });
       clearChangedFileViews(data.settings.files, saved.files);
-      setConfig(saved);
+      acceptSaved(saved);
       await onRefresh();
     }, "Settings saved.");
   }
@@ -395,7 +438,7 @@ export default function Settings({
                 void (async () => {
                   try {
                     if (section === "integrations" && id !== section)
-                      await beforeNavigate();
+                      await beforeNavigate(true);
                     setSection(id);
                     setSuccess("");
                   } catch (error) {
@@ -420,6 +463,7 @@ export default function Settings({
         </div>
       </aside>
       <main className="settings-content">
+        {section === "mcp" && <McpSettings projects={data.projects} />}
         {section === "help" && (
           <HelpPage
             onRunOnboarding={
@@ -844,7 +888,7 @@ export default function Settings({
               onChange={async (next) => {
                 await action(async () => {
                   const saved = await api.saveSettings(next);
-                  setConfig(saved);
+                  acceptSaved(saved);
                   await onRefresh();
                 });
               }}
@@ -866,7 +910,7 @@ export default function Settings({
                 <div className="custom-tool-list">
                   {config.tools.map((tool) => (
                     <div className="custom-tool-row" key={tool.id}>
-                      <Terminal size={18} />
+                      <ToolIcon tool={tool} size={22} />
                       <div>
                         <strong>{tool.name}</strong>
                         <code>{tool.executable}</code>
@@ -898,12 +942,14 @@ export default function Settings({
                             )
                               return;
                             await action(async () => {
-                              await api.saveSettings({
-                                ...config,
-                                tools: config.tools.filter(
-                                  (item) => item.id !== tool.id,
-                                ),
-                              });
+                              acceptSaved(
+                                await api.saveSettings({
+                                  ...config,
+                                  tools: config.tools.filter(
+                                    (item) => item.id !== tool.id,
+                                  ),
+                                }),
+                              );
                               await onRefresh();
                             }, "Tool removed.");
                           })();
@@ -951,6 +997,12 @@ export default function Settings({
                     required
                   />
                 </label>
+                <ToolIconEditor
+                  executable={executable}
+                  icon={icon}
+                  onChange={setIcon}
+                  onChoose={setExecutable}
+                />
                 <CustomFileTool options={options} onChange={setOptions} />
                 {options.folders && (
                   <label className="field">

@@ -80,7 +80,7 @@ function PatternFields({
 }
 
 export default function IndexingSettings({
-  value,
+  value: storedValue,
   busy,
   indexStatus,
   onChange,
@@ -104,8 +104,7 @@ export default function IndexingSettings({
   const [statsLoaded, setStatsLoaded] = useState(false);
   const [operation, setOperation] = useState("");
   const [notice, setNotice] = useState("");
-  const callbacks = useRef({ value, onChange, onError });
-  callbacks.current = { value, onChange, onError };
+  const value = storedValue ?? defaults;
   const statsRequest = useRef(0);
   useEffect(() => {
     let active = true;
@@ -115,7 +114,6 @@ export default function IndexingSettings({
       .then((next) => {
         if (!active) return;
         setDefaults(next);
-        if (!callbacks.current.value) callbacks.current.onChange(next);
       })
       .catch((reason) => {
         if (active) setLoadError(messageOf(reason));

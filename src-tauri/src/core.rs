@@ -360,6 +360,9 @@ impl Core {
             || settings.tools.iter().any(|t| {
                 t.name.trim().is_empty()
                     || t.executable.trim().is_empty()
+                    || t.icon
+                        .as_deref()
+                        .is_some_and(|s| !crate::tool_icons::valid(s))
                     || t.args.len() > 100
                     || t.executable.contains(['\n', '\r', '\0'])
             })
@@ -918,6 +921,32 @@ impl Core {
             "data:{mime};base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
         ))
+    }
+
+    pub fn read_pdf(&self, project_id: &str, path: &str) -> Result<Vec<u8>> {
+        const LIMIT: u64 = 64 * 1024 * 1024;
+        const TOO_BIG: &str =
+            "PDF preview supports files up to 64 MiB. Open larger files in the default app.";
+        let target = self.validated_path(project_id, path)?;
+        if path_extension(&target) != "pdf" || !target.is_file() {
+            return Err("Select a PDF file to preview.".into());
+        }
+        let file = fs::File::open(target).map_err(err)?;
+        if file.metadata().map_err(err)?.len() > LIMIT {
+            return Err(TOO_BIG.into());
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(err)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(TOO_BIG.into());
+        }
+        // PDF.js can recover documents with a small prefix before the header.
+        if !bytes.windows(5).take(1024).any(|window| window == b"%PDF-") {
+            return Err(
+                "The file is missing its PDF header. It may be damaged or mislabeled.".into(),
+            );
+        }
+        Ok(bytes)
     }
 
     pub fn read_preview_asset(&self, project_id: &str, path: &str) -> Result<String> {
@@ -1555,6 +1584,7 @@ mod tests {
                 id: id.into(),
                 name: "Custom".into(),
                 executable: "editor.exe".into(),
+                icon: None,
                 args: vec![],
                 folders: true,
                 file: None,
@@ -1638,6 +1668,43 @@ mod tests {
             .unwrap();
         assert!(core.read_file(&p.id, "../escape").is_err());
         assert!(core.create_entry(&p.id, "/absolute", false).is_err());
+    }
+    #[test]
+    fn pdf_preview_preserves_binary_bytes_and_checks_size_type_and_project_boundary() {
+        let (_dir, core, _, project) = fixture();
+        let root = Path::new(&project.path);
+        fs::create_dir(root.join("Docs")).unwrap();
+        let path = "Docs/Mechanical_Dimensions.PDF";
+        let binary = b"%PDF-1.4\n%\x93\x8c\x8b\x9e ReportLab\n%%EOF";
+        fs::write(root.join(path), binary).unwrap();
+        assert!(core
+            .read_file(&project.id, path)
+            .unwrap_err()
+            .contains("UTF-8"));
+        assert_eq!(core.read_pdf(&project.id, path).unwrap(), binary);
+        fs::write(root.join("renamed.txt"), binary).unwrap();
+        fs::write(root.join("missing-header.pdf"), "not a PDF").unwrap();
+        fs::write(root.parent().unwrap().join("outside.pdf"), binary).unwrap();
+        for invalid in [
+            "renamed.txt",
+            "missing-header.pdf",
+            "../outside.pdf",
+            "Docs",
+            "absent.pdf",
+        ] {
+            assert!(core.read_pdf(&project.id, invalid).is_err());
+        }
+        let file = fs::File::options()
+            .write(true)
+            .open(root.join(path))
+            .unwrap();
+        file.set_len(MAX_EDIT + 1).unwrap();
+        assert!(core.read_pdf(&project.id, path).is_ok());
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        assert!(core
+            .read_pdf(&project.id, path)
+            .unwrap_err()
+            .contains("64 MiB"));
     }
     #[test]
     fn image_previews_read_supported_local_files_and_enforce_boundaries() {

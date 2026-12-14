@@ -1,9 +1,9 @@
+import { ToolIcon } from "./ToolIcon";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
   Copy,
-  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
@@ -296,7 +296,7 @@ export default function ProjectContextMenu({
           disabled={!project.available}
           onClick={() => action(() => onLaunch(tool.id))}
         >
-          <ExternalLink size={14} />
+          <ToolIcon tool={tool} size={14} />
           {tool.name}
         </button>
       ))}

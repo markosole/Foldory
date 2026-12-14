@@ -16,9 +16,11 @@ mod inspector_commands;
 mod inspector_privacy;
 mod integrations;
 mod launchers;
+mod mcp;
 mod models;
 #[cfg(windows)]
 mod runtime_setup;
+mod tool_icons;
 mod updates;
 mod word_document;
 mod word_parser;
@@ -349,6 +351,19 @@ async fn read_file(
     }
     work(state.core.clone(), move |core| {
         core.read_file(&project_id, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_pdf(
+    state: State<'_, NativeState>,
+    project_id: String,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    work(state.core.clone(), move |core| {
+        core.read_pdf(&project_id, &path)
+            .map(tauri::ipc::Response::new)
     })
     .await
 }
@@ -760,6 +775,7 @@ pub fn run() {
         execute_file_operation,
         read_file,
         read_image,
+        read_pdf,
         read_preview_asset,
         open_media_preview,
         write_file,
@@ -777,6 +793,15 @@ pub fn run() {
         updates::download_update,
         updates::run_update_installer,
         choose_directory,
+        tool_icons::tool_icon,
+        ai_cli::codex_storage::repair_codex_storage,
+        mcp::mcp_servers,
+        mcp::mcp_discover,
+        mcp::mcp_save,
+        mcp::mcp_remove,
+        mcp::mcp_tools,
+        mcp::mcp_run,
+        tool_icons::choose_executable,
         launch_tool,
         file_tools::open_with,
         detect_supported_tools,

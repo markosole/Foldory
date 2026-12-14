@@ -71,11 +71,25 @@
 }
 
 .ai-provider-card .settings-form-actions {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   margin-top: auto;
   padding-top: 8px;
 }
 
+.ai-provider-card .settings-form-actions .button {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  font-size: 12px;
+  justify-content: center;
+  white-space: normal;
+}
+.ai-provider-card [role="alert"] {
+  color: #efafa4;
+  overflow-wrap: anywhere;
+}
 .ai-provider-models {
   font-size: 11px;
   line-height: 1.7;

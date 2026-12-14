@@ -84,6 +84,7 @@ struct ChatRequest {
     scope_project_ids: Vec<String>,
     ai_request: AiRequest,
     images: Vec<String>,
+    mcp_result: Option<crate::mcp::Attachment>,
 }
 
 impl ChatJobs {
@@ -919,7 +920,9 @@ async fn run_request(
         scope_project_ids,
         ai_request,
         images,
+        mcp_result,
     } = request;
+    let enable_actions = project_id.is_some() && mcp_result.is_none();
     let request_chat_id = chat_id.clone();
     let request_project_id = project_id.clone();
     let request_reply_id = reply_id.clone();
@@ -933,17 +936,26 @@ async fn run_request(
             &scope_project_ids,
         )?;
         crate::chat_images::attach(&mut messages, images)?;
+        if let Some(result) = mcp_result {
+            result.attach(&mut messages);
+        }
         Ok(messages)
     })
     .await;
     let response = match messages {
         Ok(messages) => {
             ai_request
-                .chat_with_actions(messages, project_id.is_some(), &activity)
+                .chat_with_actions(messages, enable_actions, &activity)
                 .await
         }
         Err(message) => Err(message),
     };
+    let response = response.and_then(|completion| {
+        if !enable_actions && !completion.writes.is_empty() {
+            return Err("File changes are unavailable for this message.".into());
+        }
+        Ok(completion)
+    });
     let response_chat_id = chat_id.clone();
     let response_reply_id = reply_id.clone();
     let response_project_id = project_id.clone();
@@ -1091,6 +1103,7 @@ pub async fn send_chat_message(
     source_ids: Option<Vec<String>>,
     scope_project_ids: Option<Vec<String>>,
     images: Option<Vec<String>>,
+    mcp_result: Option<crate::mcp::Attachment>,
 ) -> Result<ChatThread> {
     let images = images.unwrap_or_default();
     let mut prompt = prompt.trim().to_string();
@@ -1107,6 +1120,10 @@ pub async fn send_chat_message(
     }
     if prompt.is_empty() {
         return Err("Write a message first.".into());
+    }
+    if let Some(result) = &mcp_result {
+        result.validate(&state.ai.dir, project_id.as_deref())?;
+        prompt.push_str("\n\n[MCP result · sent with this message only]");
     }
     if prompt.len() > MAX_PROMPT || prompt.contains('\0') {
         return Err("Enter text up to 20,000 bytes.".into());
@@ -1161,6 +1178,7 @@ pub async fn send_chat_message(
             scope_project_ids: scope_project_ids.unwrap_or_default(),
             ai_request,
             images,
+            mcp_result,
         };
         let activity = Arc::new(ChatActivity::default());
         let handle = tauri::async_runtime::spawn(run_request(

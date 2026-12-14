@@ -1,4 +1,5 @@
 import { AppWindow, FileText, Terminal } from "lucide-react";
+import { ToolIcon } from "./ToolIcon";
 import { api } from "../api";
 import { beforeNavigate } from "../navigation";
 import defaults from "../openWithDefaults.json";
@@ -30,7 +31,7 @@ export function openWithActions(
       id: `custom:${tool.id}`,
       label: tool.name,
       rule: tool.file,
-      icon: AppWindow,
+      icon: () => <ToolIcon tool={tool} size={14} />,
     })),
   ];
   const matches = (rule?: FileRule) =>

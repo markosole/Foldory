@@ -1,3 +1,10 @@
+export interface McpResult {
+  id: string;
+  revision: string;
+  server: string;
+  tool: string;
+  text: string;
+}
 export interface Source {
   id: string;
   path: string;
@@ -37,6 +44,7 @@ export interface Tool {
   id: string;
   name: string;
   executable: string;
+  icon?: string;
   args: string[];
   folders?: boolean;
   file?: FileRule;

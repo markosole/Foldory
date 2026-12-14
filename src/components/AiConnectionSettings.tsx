@@ -689,6 +689,16 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
           )}
         </>
       )}
+      {testResult && (
+        <p className="settings-help ai-provider-test-result" role="status">
+          {testResult}
+        </p>
+      )}
+      {error && (
+        <p className="settings-help" role="alert">
+          {error}
+        </p>
+      )}
       <div className="settings-form-actions">
         {(provider === "cursor" || provider === "grok") &&
           !missing &&
@@ -696,7 +706,7 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
           !disconnected && (
             <button
               type="button"
-              className="button small"
+              className="button"
               aria-label={`Test ${label} connection`}
               disabled={busy || pending || connection !== "ready"}
               onClick={() =>
@@ -727,6 +737,35 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
             <ExternalLink size={14} /> Installation instructions
           </button>
         )}
+        {nativeOnly && connection && !missing && !disconnected && (
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => void run(() => openProvider(provider, false))}
+          >
+            <ExternalLink size={14} /> Open Claude Code
+          </button>
+        )}
+        {provider === "codex" && connection && !missing && !disconnected && (
+          <button
+            type="button"
+            className="button"
+            disabled={busy || pending}
+            onClick={() =>
+              void run(async () => {
+                if (await call<boolean>("repair_codex_storage")) {
+                  await refresh();
+                  setTestResult(
+                    "Encrypted backup saved. Sign in again to create fresh credentials.",
+                  );
+                }
+              })
+            }
+          >
+            Repair sign-in storage
+          </button>
+        )}
         {!missing && connection && (
           <button
             type="button"
@@ -753,7 +792,7 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
         {(connection === "ready" || connection === "unavailable") && (
           <button
             type="button"
-            className="button small"
+            className="button"
             disabled={busy || pending}
             title="Block new requests in Foldory and leave CLI accounts signed in"
             onClick={() =>
@@ -766,27 +805,7 @@ function ProviderCard({ provider }: { provider: CloudProvider }) {
             Disconnect
           </button>
         )}
-        {nativeOnly && connection && !missing && !disconnected && (
-          <button
-            type="button"
-            className="button"
-            disabled={busy}
-            onClick={() => void run(() => openProvider(provider, false))}
-          >
-            <ExternalLink size={14} /> Open Claude Code
-          </button>
-        )}
       </div>
-      {testResult && (
-        <p className="settings-help ai-provider-test-result" role="status">
-          {testResult}
-        </p>
-      )}
-      {error && (
-        <p className="settings-help" role="alert">
-          {error}
-        </p>
-      )}
     </section>
   );
 }

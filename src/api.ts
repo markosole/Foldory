@@ -8,6 +8,7 @@ import type {
   Bootstrap,
   ChatSummary,
   ChatThread,
+  McpResult,
   FileDocument,
   FileEntry,
   FileExamination,
@@ -108,6 +109,8 @@ export const api = {
     call<FileDocument>("read_file", { projectId, path }),
   readImage: (projectId: string, path: string) =>
     call<string>("read_image", { projectId, path }),
+  readPdf: (projectId: string, path: string) =>
+    call<ArrayBuffer>("read_pdf", { projectId, path }),
   readPreviewAsset: (projectId: string, path: string) =>
     call<string>("read_preview_asset", { projectId, path }),
   openMediaPreview: (projectId: string, path: string) =>
@@ -252,6 +255,7 @@ export const api = {
     sourceIds: string[] = [],
     scopeProjectIds: string[] = [],
     images: string[] = [],
+    mcpResult?: McpResult,
   ) =>
     call<ChatThread>("send_chat_message", {
       chatId,
@@ -261,6 +265,7 @@ export const api = {
       sourceIds,
       scopeProjectIds,
       ...(images.length ? { images } : {}),
+      ...(mcpResult ? { mcpResult } : {}),
     }),
   stopChat: (chatId: string, projectId: string | null) =>
     call<ChatThread>("stop_chat", { chatId, projectId }),

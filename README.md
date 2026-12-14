@@ -39,11 +39,12 @@ Use it to browse project files, keep metadata, search across your work, edit doc
 
 - **Keep your existing structure.** Work directly with folders on your local drives.
 - **Find anything quickly.** Search project names, paths, file names, and indexed text with `Ctrl K`.
-- **Read and edit in place.** Preview Markdown, images, CSV, Excel, and Word files; edit supported text files with autosave and conflict checks.
+- **Read and edit in place.** Preview PDFs, Markdown, images, CSV, Excel, and Word files. Edit supported text files with autosave and conflict checks.
 - **Stay close to your tools.** Open projects in Explorer, PowerShell, Command Prompt, Cursor, Grok CLI, Claude, Codex, or a custom launcher. Configure **Open with** by extension and menu location in Tools & launchers.
 - **See project context.** Pick a detected Git repository, explore its working tree and browse local or remote-tracking branch history without changing branches.
 - **Work across projects.** Paste images into a vision-enabled Assistant, follow streamed responses, and switch projects while requests finish. Keep Foldory open for background work.
 - **Choose how AI is used.** Connect local models, installed CLIs, or API providers and explicitly control which project files they can access.
+- **Use [MCP tools](docs/mcp-tools-and-settings.md).** Grant trusted local servers access to specific chats, review each call and decide which results to send.
 
 ## Local by default
 

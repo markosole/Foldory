@@ -1,3 +1,4 @@
+import { openPdf } from "./pdf";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api } from "./api";
 import type { FileExamination } from "./types";
@@ -11,29 +12,6 @@ export interface WordProgress {
 }
 
 /** Render only one page at a time; never hold a document-sized array of bitmaps. */
-export async function openWordPdf(base64: string): Promise<PDFDocumentProxy> {
-  const { getDocument, GlobalWorkerOptions } = await import("pdfjs-dist");
-  const { default: workerUrl } =
-    await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-  GlobalWorkerOptions.workerSrc = workerUrl;
-  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-  const task = getDocument({
-    data: bytes,
-    useSystemFonts: true,
-    stopAtErrors: true,
-    cMapUrl: "/pdfjs/cmaps/",
-    standardFontDataUrl: "/pdfjs/standard_fonts/",
-    wasmUrl: "/pdfjs/wasm/",
-    iccUrl: "/pdfjs/iccs/",
-  });
-  try {
-    return await task.promise;
-  } catch (error) {
-    await task.destroy();
-    throw error;
-  }
-}
-
 export async function renderWordPage(pdf: PDFDocumentProxy, number: number) {
   const page = await pdf.getPage(number);
   const rawViewport = page.getViewport({ scale: 1 });
@@ -100,7 +78,10 @@ export async function parseVisualWord({
   check();
   const prepared = await api.prepareWordDocument(projectId, path, instructions);
   check();
-  const pdf = await openWordPdf(prepared.pdf);
+  const pdf = await openPdf(
+    Uint8Array.from(atob(prepared.pdf), (c) => c.charCodeAt(0)),
+    { strict: true },
+  );
   try {
     if (pdf.numPages < 1 || pdf.numPages > 500)
       throw new Error(

@@ -47,6 +47,7 @@ const audioExtensions = new Set<string>(AUDIO_EXTENSIONS);
 
 export function mediaKind(path: string) {
   const extension = fileExtension(path);
+  if (extension === "pdf") return "pdf";
   if (imageExtensions.has(extension)) return "image";
   if (videoExtensions.has(extension)) return "video";
   if (audioExtensions.has(extension)) return "audio";

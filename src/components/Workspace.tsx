@@ -45,6 +45,7 @@ import { fileSettings } from "../fileSettings";
 import { mediaKind } from "../fileTypes";
 import { clearFileZoom } from "../useFileZoom";
 import MediaPreview from "./MediaPreview";
+import PdfPreview from "./PdfPreview";
 import FileTypeIcon from "./FileTypeIcon";
 import { PinnedFileIcon, WindowFileIcon } from "./FileActionIcons";
 import { fileWindows, type FileViewOptions } from "../fileWindows";
@@ -56,6 +57,7 @@ import Editor from "./Editor";
 import ProjectInspector from "./ProjectInspector";
 import FileTree from "./FileTree";
 import GitView from "./GitView";
+import { ToolIcon } from "./ToolIcon";
 import useFileOperations from "./useFileOperations";
 import { useContextMenu, type MenuAction } from "./ContextMenus";
 import PanelResizeHandle, { usePanelWidth } from "./PanelResizeHandle";
@@ -720,7 +722,7 @@ export default function Workspace({
                   )}
                   {folderTools.map((tool) => (
                     <button key={tool.id} onClick={() => launch(tool.id)}>
-                      <ExternalLink size={15} />
+                      <ToolIcon tool={tool} />
                       {tool.name}
                     </button>
                   ))}
@@ -1275,7 +1277,19 @@ export default function Workspace({
                   }
                 >
                   {file ? (
-                    activeMediaKind ? (
+                    activeMediaKind === "pdf" ? (
+                      <PdfPreview
+                        key={JSON.stringify([
+                          project.id,
+                          file,
+                          refreshVersion,
+                          assistantFileVersions[file.toLowerCase()],
+                        ])}
+                        projectId={project.id}
+                        path={file}
+                        onError={onError}
+                      />
+                    ) : activeMediaKind ? (
                       <MediaPreview
                         key={`${project.id}:${file}`}
                         projectId={project.id}

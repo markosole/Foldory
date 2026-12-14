@@ -1,3 +1,5 @@
+import McpPicker, { AttachedResult } from "./McpPicker";
+import type { McpResult } from "../types";
 import {
   useCallback,
   useEffect,
@@ -130,6 +132,7 @@ function Composer({
   actionBusy: boolean;
 }) {
   const [prompt, setPrompt] = useState("");
+  const [mcp, setMcp] = useState<McpResult>();
   const clipboard = usePastedImages(model, settings, resetVersion);
   const [includeOverview, setIncludeOverview] = useState(false);
   const [globalSelections, setGlobalSelections] = useState<GlobalContextItem[]>(
@@ -267,6 +270,7 @@ function Composer({
   useEffect(() => {
     if (previousReset.current === resetVersion) return;
     previousReset.current = resetVersion;
+    setMcp(undefined);
     generation.current += 1;
     answerApproval(false);
     discard(currentSources.current);
@@ -655,11 +659,12 @@ function Composer({
               prepared.filter(() => !projectId).map((item) => item.projectId),
             ),
           ];
-          const extra: [string[]?, string[]?] = [];
-          if (scopeProjectIds.length || clipboard.images.length)
+          const extra: [string[]?, string[]?, McpResult?] = [];
+          if (scopeProjectIds.length || clipboard.images.length || mcp)
             extra.push(scopeProjectIds);
-          if (clipboard.images.length)
+          if (clipboard.images.length || mcp)
             extra.push(clipboard.images.map((item) => item.url));
+          if (mcp) extra.push(mcp);
           const sent = await scope.send(
             prompt.trim(),
             includeOverview,
@@ -673,6 +678,7 @@ function Composer({
           ) {
             setPrompt((current) => (current === prompt ? "" : current));
             clipboard.clear();
+            setMcp(undefined);
             setCaret(0);
             updateSources(
               currentSources.current.filter((item) => !ids.includes(item.id)),
@@ -997,7 +1003,24 @@ function Composer({
               document.body,
             )}
         </div>
+        {mcp && (
+          <AttachedResult
+            result={mcp}
+            disabled={submitting}
+            remove={() => setMcp(undefined)}
+          />
+        )}
         <div className="chat-composer-tools">
+          {!mcp && (
+            <McpPicker
+              key={JSON.stringify([projectId, resetVersion])}
+              projectId={projectId}
+              disabled={Boolean(
+                submitting || scope.busy || chat?.pending || chat?.archived,
+              )}
+              attach={setMcp}
+            />
+          )}
           {projectId && onInspect && (
             <button
               className="chat-tool-button"

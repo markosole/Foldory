@@ -61,6 +61,8 @@ pub struct Tool {
     pub id: String,
     pub name: String,
     pub executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub args: Vec<String>,
     #[serde(default = "folders_enabled")]
     pub folders: bool,

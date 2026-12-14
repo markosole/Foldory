@@ -309,6 +309,7 @@ mod tests {
             id: "one".into(),
             name: "Editor".into(),
             executable: "editor.exe".into(),
+            icon: None,
             folders: false,
             args: vec![],
             file: Some(FileRule {

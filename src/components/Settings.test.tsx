@@ -8,12 +8,21 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Settings from "./Settings";
+import { beforeNavigate } from "../navigation";
 import { AppDialogProvider } from "./AppDialog";
 import { api } from "../api";
 import type { Bootstrap } from "../types";
 
 vi.mock("../api", () => ({
+  call: vi.fn().mockResolvedValue(null),
   api: {
+    indexDefaults: vi.fn().mockResolvedValue({
+      followGitignore: true,
+      profiles: [],
+      folderPatterns: [],
+      filePatterns: [],
+    }),
+    indexStatistics: vi.fn().mockResolvedValue([]),
     saveSettings: vi.fn(),
     saveTemplate: vi.fn(),
     setSourceConnected: vi.fn(),
@@ -70,6 +79,49 @@ const data: Bootstrap = {
 };
 afterEach(cleanup);
 describe("settings edits", () => {
+  it("only prompts for real unsaved edits across defaults, refresh, undo and successful saves", async () => {
+    vi.mocked(api.saveSettings).mockImplementation(async (value) => value);
+    const renderData = (value: Bootstrap) => (
+      <AppDialogProvider>
+        <Settings data={value} onRefresh={vi.fn()} onError={vi.fn()} />
+      </AppDialogProvider>
+    );
+    const { rerender } = render(renderData(data));
+    const click = (name: string) =>
+      fireEvent.click(screen.getByRole("button", { name }));
+    fireEvent.click(
+      within(
+        screen.getByRole("navigation", { name: "Settings sections" }),
+      ).getByRole("button", { name: "Search & indexing" }),
+    );
+    await screen.findAllByRole("textbox");
+    await beforeNavigate();
+    click("General");
+    const toggle = screen.getByRole("checkbox");
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    await beforeNavigate();
+    fireEvent.click(toggle);
+    rerender(
+      renderData({ ...data, settings: { ...data.settings, aiHasKey: true } }),
+    );
+    expect(toggle).toBeChecked();
+    await beforeNavigate(true);
+    const leaving = beforeNavigate();
+    await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    click("Discard changes");
+    await leaving;
+    click("Save preferences");
+    await screen.findByText("Settings saved.");
+    await beforeNavigate();
+    rerender(
+      renderData({
+        ...data,
+        settings: { autoCheckForUpdates: true, ...data.settings },
+      }),
+    );
+    await beforeNavigate();
+  });
   it("refreshes templates changed by onboarding while preserving an unsaved template draft", () => {
     const props = { onRefresh: vi.fn(), onError: vi.fn() };
     const { rerender } = render(<Settings data={data} {...props} />);
@@ -355,6 +407,8 @@ describe("settings edits", () => {
         files: expected,
       }),
     );
+    await screen.findByText(/Template saved/);
+    await beforeNavigate();
     const invalidJson = '[{"path":"PROJECT.md"}';
     fireEvent.change(screen.getByLabelText("Starter files JSON"), {
       target: { value: invalidJson },

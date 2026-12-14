@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, call, desktop } from "./api";
-import type { ChatSummary, ChatThread } from "./types";
+import type { ChatSummary, ChatThread, McpResult } from "./types";
 import { toAppError, type AppError } from "./errors";
 
 // Read the native job map once per change, including jobs started before
@@ -167,6 +167,7 @@ export function useChatScope(projectId: string | null) {
       sourceIds: string[] = [],
       scopeProjectIds: string[] = [],
       images: string[] = [],
+      mcpResult?: McpResult,
     ) =>
       run(async () => {
         const chat = thread?.chat ?? (await api.createChat(projectId));
@@ -178,6 +179,7 @@ export function useChatScope(projectId: string | null) {
           sourceIds,
           scopeProjectIds,
           images,
+          ...(mcpResult ? [mcpResult] : []),
         );
       }, "send_chat_message"),
     stop: (chatId: string) =>
