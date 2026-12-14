@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { toAppError } from "./errors";
 import type {
   SourcePreparation,
@@ -29,6 +29,7 @@ const assistantCommands = new Set([
   "create_chat",
   "open_chat",
   "get_chat",
+  "get_chat_activity",
   "send_chat_message",
   "stop_chat",
   "delete_chat",
@@ -62,6 +63,9 @@ export const api = {
   detectSupportedTools: () =>
     call<SupportedToolDetection>("detect_supported_tools"),
   bootstrap: () => call<Bootstrap>("bootstrap"),
+  checkForUpdate: () => call<string | null>("check_for_update"),
+  downloadUpdate: () => call<string>("download_update"),
+  runUpdateInstaller: () => call<void>("run_update_installer"),
   addSource: (path: string) => call<Bootstrap>("add_source", { path }),
   setSourceConnected: (id: string, connected: boolean) =>
     call<Bootstrap>("set_source_connected", { id, connected }),
@@ -105,6 +109,10 @@ export const api = {
     call<string>("read_image", { projectId, path }),
   readPreviewAsset: (projectId: string, path: string) =>
     call<string>("read_preview_asset", { projectId, path }),
+  openMediaPreview: (projectId: string, path: string) =>
+    call<string>("open_media_preview", { projectId, path }).then((file) =>
+      convertFileSrc(file),
+    ),
   examineFile: (projectId: string, path: string) =>
     call<FileExamination>("examine_file", { projectId, path }),
   prepareWordDocument: (
@@ -216,6 +224,11 @@ export const api = {
     call<ChatThread>("open_chat", { chatId, projectId }),
   getChat: (chatId: string, projectId: string | null) =>
     call<ChatThread>("get_chat", { chatId, projectId }),
+  getChatActivity: (
+    chatId: string,
+    projectId: string | null,
+    replyId: string,
+  ) => call<string | null>("get_chat_activity", { chatId, projectId, replyId }),
   setChatArchived: (
     chatId: string,
     projectId: string | null,

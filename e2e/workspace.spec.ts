@@ -161,9 +161,24 @@ async function openFixture(page: Page, seedSidebar = false) {
         const thread = threads.get(chatId);
         if (thread) emitChatChanged(thread);
       },
+      fixtureFinishReply: (replyId: string, content: string) => {
+        for (const thread of threads.values()) {
+          const reply = thread.messages.find(
+            (message) => message.id === replyId && message.status === "pending",
+          );
+          if (!reply) continue;
+          reply.status = "complete";
+          reply.content = content;
+          thread.chat.pending = false;
+          emitChatChanged(thread);
+          break;
+        }
+      },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
+        convertFileSrc: (path: string) =>
+          `http://asset.localhost/${encodeURIComponent(path)}`,
         transformCallback: (callback: (event: unknown) => void) => {
           callbacks.set(++nextId, callback);
           return nextId;
@@ -187,6 +202,24 @@ async function openFixture(page: Page, seedSidebar = false) {
           if (command.startsWith("plugin:")) return 1;
           if (command === "bootstrap") return structuredClone(data);
           if (command === "show_file_window") return null;
+          if (command === "check_for_update") {
+            if (sessionStorage.getItem("fixture-update-server") === "offline") {
+              return new Promise((_, reject) => {
+                window.addEventListener(
+                  "fixture-update-timeout",
+                  () => reject(new Error("The update server is unreachable.")),
+                  { once: true },
+                );
+              });
+            }
+            return "1.2.3";
+          }
+          if (command === "download_update") {
+            if (calls.filter((call) => call.command === command).length === 1)
+              throw new Error("The download was interrupted.");
+            return "D:\\Downloads\\Foldory_1.2.3_x64-setup.exe";
+          }
+          if (command === "run_update_installer") return null;
           if (command === "get_assistant_access")
             return {
               mode: accessModes.get(String(args.projectId)) ?? "readOnly",
@@ -433,6 +466,7 @@ async function openFixture(page: Page, seedSidebar = false) {
               throw new Error("Fixture image is unavailable");
             return dataUrl;
           }
+          if (command === "open_media_preview") return args.path;
           if (command === "write_file") {
             writtenFiles.set(String(args.path), String(args.content));
             sessionStorage.setItem(
@@ -495,6 +529,15 @@ async function openFixture(page: Page, seedSidebar = false) {
             if (command === "get_chat") {
               persistChats();
               return structuredClone(thread);
+            }
+            if (command === "get_chat_activity") {
+              const reply = thread.messages.find(
+                (message) =>
+                  message.id === args.replyId && message.status === "pending",
+              );
+              return reply
+                ? sessionStorage.getItem(`fixture-activity-${reply.id}`)
+                : null;
             }
             if (command === "open_chat") {
               active.set(projectId, chatId);
@@ -753,6 +796,15 @@ test("file-window zoom scales only content and the preview width uses local sett
   const statusBar = page.locator(".editor-footer");
   const iframe = page.locator("iframe.html-preview");
   const preview = iframe.contentFrame();
+  const previewGeometry = () =>
+    preview.locator("html").evaluate((root) => {
+      const style = getComputedStyle(root);
+      const inset = parseFloat(style.paddingRight) * parseFloat(style.zoom);
+      return {
+        inset,
+        contentWidth: root.getBoundingClientRect().width - 2 * inset,
+      };
+    });
   const zoom = page.getByRole("group", { name: "Content zoom" });
   const layout = page.getByRole("combobox", { name: "Preview width" });
 
@@ -761,7 +813,11 @@ test("file-window zoom scales only content and the preview width uses local sett
   ).toBeVisible();
   await expect(iframe).toHaveAttribute("sandbox", "allow-same-origin");
   await expect(layout).toHaveText("Boxed");
-  await expect(iframe).toHaveCSS("width", "480px");
+  await expect
+    .poll(async () => (await previewGeometry()).contentWidth)
+    .toBeCloseTo(480, 0);
+  const frameBox = (await iframe.boundingBox())!;
+  expect(frameBox.x + frameBox.width).toBeCloseTo(1200, 0);
   await expect(editor).toHaveCSS("font-size", "14px");
   const toolbarSize = await toolbar.boundingBox();
   const statusBarSize = await statusBar.boundingBox();
@@ -788,18 +844,19 @@ test("file-window zoom scales only content and the preview width uses local sett
   await layout.click();
   await page.getByRole("option", { name: "Full width" }).click();
   await expect(layout).toHaveText("Full width");
-  await expect(iframe).toHaveCSS("width", "1116px");
-  await expect(page.locator(".detached-preview")).toHaveCSS(
-    "padding-inline",
-    "42px",
-  );
+  await expect(iframe).toHaveCSS("width", "1200px");
+  await expect
+    .poll(async () => (await previewGeometry()).inset)
+    .toBeCloseTo(42, 0);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(layout).toHaveText("Full width");
   await expect(preview.locator("html")).toHaveCSS("zoom", "1.1");
   await layout.click();
   await page.getByRole("option", { name: "Boxed" }).click();
-  await expect(iframe).toHaveCSS("width", "480px");
+  await expect
+    .poll(async () => (await previewGeometry()).contentWidth)
+    .toBeCloseTo(480, 0);
   await preview.getByRole("heading").hover();
   await page.mouse.wheel(0, 120);
   await expect
@@ -814,16 +871,54 @@ test("file-window zoom scales only content and the preview width uses local sett
   await expect(preview.locator("html")).toHaveCSS("zoom", "1");
 });
 
+test("detached Markdown scrolls at the pane edge in both preview widths", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const paragraphs = Array.from(
+    { length: 70 },
+    (_, index) => `Paragraph ${index + 1}`,
+  );
+  await openFileWindowFixture(page, "notes.md", paragraphs.join("\n\n"));
+  const viewport = page.getByLabel("File preview", { exact: true });
+  const column = viewport.locator(".detached-preview-area");
+  const layout = page.getByRole("combobox", { name: "Preview width" });
+  const rightEdge = (element: typeof viewport) =>
+    element.boundingBox().then((box) => box!.x + box!.width);
+  await expect(viewport).toBeVisible();
+  expect(await rightEdge(viewport)).toBeCloseTo(1200, 0);
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(column).toHaveCSS("width", "480px");
+
+  for (const width of ["Boxed", "Full width"]) {
+    await layout.click();
+    await page.getByRole("option", { name: width }).click();
+    await expect(layout).toHaveText(width);
+    expect(await rightEdge(viewport)).toBeCloseTo(1200, 0);
+    expect(await rightEdge(column)).toBeLessThan(1180);
+    await viewport.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await page.mouse.move(1180, 350);
+    await page.mouse.wheel(0, 280);
+    await expect
+      .poll(() => viewport.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0);
+  }
+  await expect(viewport).toHaveCSS("padding-inline", "42px");
+});
+
 test("detached Markdown and SVG previews use independent layouts and content zoom", async ({
   page,
   context,
 }) => {
   await openFileWindowFixture(page, "notes.md", "# Markdown preview");
   const secondWindow = await context.newPage();
+  await secondWindow.setViewportSize({ width: 1000, height: 480 });
   await openFileWindowFixture(
     secondWindow,
     "drawing.svg",
-    '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><rect width="600" height="300" /></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><rect width="600" height="900" /></svg>',
   );
   const heading = page.getByRole("heading", { name: "Markdown preview" });
   const graphic = secondWindow.getByRole("img", { name: "drawing.svg" });
@@ -854,6 +949,14 @@ test("detached Markdown and SVG previews use independent layouts and content zoo
   expect((await graphic.boundingBox())!.width).toBeGreaterThan(
     initialGraphicWidth,
   );
+  const svgViewport = secondWindow.locator(".detached-preview");
+  await expect
+    .poll(() =>
+      svgViewport.evaluate(
+        (element) => element.scrollHeight - element.clientHeight,
+      ),
+    )
+    .toBeGreaterThan(0);
 });
 
 test("showing a file window keeps its tab open and pinning orders the project’s tabs", async ({
@@ -909,6 +1012,106 @@ async function applyNativeCsp(page: Page) {
     });
   });
 }
+
+test("startup updates respect the saved preference and wait for an explicit installer launch", async ({
+  page,
+}, testInfo) => {
+  if (testInfo.project.name === "release") await applyNativeCsp(page);
+  await openFixture(page);
+  async function generalSettings() {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "General", exact: true }).click();
+    return page.getByRole("checkbox", {
+      name: /Automatically check for updates/,
+    });
+  }
+
+  const enable = await generalSettings();
+  await expect(enable).not.toBeChecked();
+  expect(await calls(page, "check_for_update")).toHaveLength(0);
+  await enable.check();
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await expect(page.getByText("Settings saved.")).toBeVisible();
+  expect(await calls(page, "check_for_update")).toHaveLength(0);
+
+  await page.reload();
+  const dialog = page.getByRole("dialog", { name: "Foldory update available" });
+  await expect(dialog.getByText("Foldory 1.2.3 is available.")).toBeVisible();
+  expect(await calls(page, "check_for_update")).toHaveLength(1);
+  const download = dialog.getByRole("button", { name: "Download update" });
+  await download.click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "The download was interrupted.",
+  );
+  await download.click();
+  await expect(
+    dialog.getByText("D:\\Downloads\\Foldory_1.2.3_x64-setup.exe"),
+  ).toBeVisible();
+  expect(await calls(page, "run_update_installer")).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Run installer" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await calls(page, "run_update_installer")).toHaveLength(1);
+
+  const disable = await generalSettings();
+  await expect(disable).toBeChecked();
+  await disable.uncheck();
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await expect(page.getByText("Settings saved.")).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Your projects." }),
+  ).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  expect(await calls(page, "check_for_update")).toHaveLength(0);
+});
+
+test("startup updates leave the workspace usable when the server is unreachable", async ({
+  page,
+}, testInfo) => {
+  if (testInfo.project.name === "release") await applyNativeCsp(page);
+  await openFixture(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "General", exact: true }).click();
+  await page
+    .getByRole("checkbox", { name: /Automatically check for updates/ })
+    .check();
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await expect(page.getByText("Settings saved.")).toBeVisible();
+  await page.evaluate(() =>
+    sessionStorage.setItem("fixture-update-server", "offline"),
+  );
+
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await page.reload();
+  await expect
+    .poll(async () => (await calls(page, "check_for_update")).length)
+    .toBe(1);
+  await expect(
+    page.getByRole("heading", { name: "Your projects." }),
+  ).toBeVisible();
+  await openAllProjects(page);
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Expand Docs", exact: true }).click();
+  await page.getByRole("button", { name: "first.md", exact: true }).click();
+  await expect(page.getByText("Markdown file content.")).toBeVisible();
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture-update-timeout")),
+  );
+  await page.getByRole("button", { name: "second.md", exact: true }).click();
+  await expect
+    .poll(async () => (await calls(page, "read_file")).at(-1)?.args.path)
+    .toBe("Docs/second.md");
+  await expect(
+    page.getByRole("dialog", { name: "Foldory update available" }),
+  ).toHaveCount(0);
+  await expect(page.getByText("The update server is unreachable.")).toHaveCount(
+    0,
+  );
+  expect(errors).toHaveLength(0);
+});
 
 test("Files preview standalone HTML and embedded Markdown HTML", async ({
   page,
@@ -1091,6 +1294,111 @@ test("HTML and SVG opening views follow independent saved defaults", async ({
   await page.getByRole("tab", { name: "logo.SVG", exact: true }).click();
   await page.getByRole("tab", { name: "index.html", exact: true }).click();
   await expect(page.locator("iframe.html-preview")).toBeVisible();
+});
+
+test("Files preview WebP and WebM and identify common formats", async ({
+  page,
+}, testInfo) => {
+  if (testInfo.project.name === "release") await applyNativeCsp(page);
+  // One second of VP8 video with a 16 × 16 frame.
+  const webm = Buffer.from(
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJdEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggJH7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjIuMy4xMDBXQYxMYXZmNjIuMy4xMDBEiYhAj0AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI7l28E/8cqfycgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QL68IA4JCwgRC6gRCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYyLjMuMTAwc3PWY8CLY8WI7l28E/8cqfxnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjExLjEwMCBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QJ7ngQCjvYEAAIDwAgCdASoQABAAAEcIhYWIhYSIAgICdaoD+AP6Ag1NGAD+++j//+n32YM45/9Pwf/rYDZAFN/1oACjlYEAyACxAQABEBAAGAAYWC/0AAgAAKOVgQGQALEBAAEQEAAYABhYL/QACAAAo5WBAlgAsQEAARAQABgAGFgv9AAIAACjlYEDIACxAQABEBAAGAAYWC/0AAgAABxTu2uRu4+zgQC3iveBAfGCAaPwgQM=",
+    "base64",
+  );
+  let usedByteRange = false;
+  await page.route("http://asset.localhost/**", (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range);
+    if (!range) return route.fulfill({ contentType: "video/webm", body: webm });
+    usedByteRange = true;
+    const start = Number(range[1]);
+    const end = range[2]
+      ? Math.min(Number(range[2]), webm.length - 1)
+      : webm.length - 1;
+    return route.fulfill({
+      contentType: "video/webm",
+      status: 206,
+      headers: {
+        "accept-ranges": "bytes",
+        "content-range": `bytes ${start}-${end}/${webm.length}`,
+      },
+      body: webm.subarray(start, end + 1),
+    });
+  });
+  await openFixture(page);
+  const icons = {
+    "setup.bat": "square-terminal",
+    "run.sh": "terminal",
+    "tool.exe": "monitor-cog",
+    "index.ts": "square-code",
+    "index.mjs": "square-code",
+    "manifest.json": "braces",
+    "index.html": "globe",
+    "readme.txt": "file-text",
+    "assets.zip": "file-archive",
+    "backup.tar.gz": "archive",
+    "backup.rar": "package-open",
+    "picture.webp": "image",
+    "clip.webm": "film",
+  };
+  await page.evaluate(async (names) => {
+    const ipc = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (
+            command: string,
+            args: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 24;
+    canvas.getContext("2d")?.fillRect(0, 0, 32, 24);
+    for (const name of names)
+      await ipc.invoke("write_file", {
+        projectId: "p0",
+        path: `Docs/${name}`,
+        content: name.endsWith(".webp") ? canvas.toDataURL("image/webp") : "",
+      });
+  }, Object.keys(icons));
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Expand Docs", exact: true }).click();
+  for (const [name, icon] of Object.entries(icons)) {
+    await expect(
+      page
+        .locator(".file-entry")
+        .filter({
+          has: page.getByRole("button", { name, exact: true }),
+        })
+        .locator(`svg.lucide-${icon}`),
+    ).toHaveCount(1);
+  }
+  await page.getByRole("button", { name: "picture.webp", exact: true }).click();
+  await expect(page.getByText("32 × 24 px", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "clip.webm", exact: true }).click();
+  await expect(
+    page.getByRole("tab", { name: "clip.webm" }).locator("svg.lucide-film"),
+  ).toHaveCount(1);
+  await expect(page.getByText("16 × 16 px", { exact: true })).toBeVisible();
+  const video = page.locator("video[controls]");
+  await video.evaluate(async (node) => {
+    const element = node as HTMLVideoElement;
+    element.muted = true;
+    const seeked = new Promise((resolve) =>
+      element.addEventListener("seeked", resolve, { once: true }),
+    );
+    element.currentTime = 0.4;
+    await seeked;
+    await element.play();
+  });
+  expect(usedByteRange).toBe(true);
+  await expect
+    .poll(() =>
+      video.evaluate((node) => (node as HTMLVideoElement).currentTime),
+    )
+    .toBeGreaterThan(0.45);
 });
 
 test("file preferences save preview layout, fonts, editor defaults and session choices", async ({
@@ -3874,6 +4182,103 @@ for (const viewport of [
     ).toBeDisabled();
   });
 }
+
+test("pending assistant output appears on demand, follows the latest text, and clears on completion or stop", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await sidebarProject(page).click();
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  const prompt = page.getByRole("textbox", { name: "Your question" });
+  const stop = page.getByRole("button", { name: "Stop request" });
+  const waiting = page.getByText("Waiting for the AI response…");
+  const activity = page.getByRole("region", { name: "Live assistant output" });
+  const transcript = page.getByRole("region", {
+    name: "Conversation messages",
+  });
+
+  await prompt.fill("Long answer please");
+  await prompt.press("Enter");
+  await expect(page.getByRole("heading", { name: "Result 150" })).toHaveCount(
+    1,
+  );
+
+  async function send() {
+    const previousPolls = (await calls(page, "get_chat_activity")).length;
+    await prompt.fill("Hold this request");
+    await prompt.press("Enter");
+    await expect(waiting).toBeVisible();
+    await expect(activity).toHaveCount(0);
+    await expect
+      .poll(async () => (await calls(page, "get_chat_activity")).length)
+      .toBeGreaterThan(previousPolls);
+    const request = (await calls(page, "get_chat_activity")).at(-1)!;
+    expect(request.args).toMatchObject({
+      projectId: "p0",
+      replyId: expect.any(String),
+    });
+    return String(request.args.replyId);
+  }
+  async function update(replyId: string, text: string) {
+    await page.evaluate(
+      ([id, text]) => sessionStorage.setItem(`fixture-activity-${id}`, text),
+      [replyId, text],
+    );
+    await expect(activity).toBeVisible();
+  }
+
+  const replyId = await send();
+  await update(replyId, "Preparing a response");
+  await expect(activity).toHaveText("Preparing a response");
+  expect((await activity.boundingBox())!.y).toBeGreaterThan(
+    (await waiting.boundingBox())!.y,
+  );
+  await transcript.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await update(
+    replyId,
+    Array.from({ length: 30 }, (_, i) => `Update ${i + 1}`).join("\n"),
+  );
+  await expect(activity).toContainText("Update 30");
+  expect(
+    await activity.evaluate(
+      (element) =>
+        element.scrollTop > 0 &&
+        element.scrollHeight - element.clientHeight - element.scrollTop < 2 &&
+        getComputedStyle(element).maskImage !== "none",
+    ),
+  ).toBe(true);
+  expect(
+    await transcript.evaluate(
+      (element) =>
+        element.scrollHeight - element.clientHeight - element.scrollTop,
+    ),
+  ).toBeLessThan(2);
+  await transcript.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await update(replyId, "Output while reading earlier messages");
+  await expect(activity).toHaveText("Output while reading earlier messages");
+  expect(await transcript.evaluate((element) => element.scrollTop)).toBe(0);
+
+  await page.evaluate((id) => {
+    (
+      window as unknown as {
+        fixtureFinishReply: (replyId: string, content: string) => void;
+      }
+    ).fixtureFinishReply(id, "The complete answer");
+  }, replyId);
+  await expect(page.getByText("The complete answer")).toBeVisible();
+  await expect(activity).toHaveCount(0);
+
+  const secondReply = await send();
+  expect(secondReply).not.toBe(replyId);
+  await update(secondReply, "Another update");
+  await stop.click();
+  await expect(page.getByText("Request stopped.")).toBeVisible();
+  await expect(activity).toHaveCount(0);
+});
 
 test("global and project history stay separate and a pending project request can be restored and stopped", async ({
   page,

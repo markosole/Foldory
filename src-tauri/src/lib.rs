@@ -15,6 +15,7 @@ mod launchers;
 mod models;
 #[cfg(windows)]
 mod runtime_setup;
+mod updates;
 mod word_document;
 mod word_parser;
 
@@ -377,6 +378,25 @@ async fn read_preview_asset(
 }
 
 #[tauri::command]
+async fn open_media_preview(
+    app: tauri::AppHandle,
+    state: State<'_, NativeState>,
+    project_id: String,
+    path: String,
+) -> Result<String, String> {
+    let target = work(state.core.clone(), move |core| {
+        core.playable_media_path(&project_id, &path)
+    })
+    .await?;
+    // The asset protocol supplies byte ranges for playback and seeking.
+    // Grant the validated file only for this run of the app.
+    app.asset_protocol_scope()
+        .allow_file(&target)
+        .map_err(|error| error.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 async fn write_file(
     state: State<'_, NativeState>,
     project_id: String,
@@ -716,6 +736,7 @@ pub fn run() {
         read_file,
         read_image,
         read_preview_asset,
+        open_media_preview,
         write_file,
         create_entry,
         search_files,
@@ -727,6 +748,9 @@ pub fn run() {
         clear_project_index,
         reindex_project,
         save_settings,
+        updates::check_for_update,
+        updates::download_update,
+        updates::run_update_installer,
         choose_directory,
         launch_tool,
         detect_supported_tools,
@@ -762,12 +786,14 @@ pub fn run() {
         chat::open_chat,
         chat::set_chat_archived,
         chat::get_chat,
+        chat::get_chat_activity,
         chat::send_chat_message,
         chat::stop_chat,
         chat::delete_chat,
         chat::delete_chat_message
     ];
     tauri::Builder::default()
+        .manage(updates::UpdateState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

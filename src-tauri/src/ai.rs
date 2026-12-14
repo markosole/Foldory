@@ -207,13 +207,14 @@ impl AiRequest {
         self,
         messages: Vec<Value>,
         enable_actions: bool,
+        activity: &ai_cli::ChatActivity,
     ) -> Result<AssistantCompletion, String> {
         match self.target {
             Some(target) => {
                 // Provider CLIs remain in their existing isolated, read-only mode.
                 // Only this returned text protocol may propose a native action.
                 let content = target
-                    .complete(messages, std::time::Duration::from_secs(90))
+                    .complete(messages, std::time::Duration::from_secs(90), Some(activity))
                     .await?;
                 assistant_completion(content, vec![], enable_actions)
             }
@@ -233,6 +234,7 @@ impl AiRequest {
                 .complete(
                     messages,
                     std::time::Duration::from_secs(self.settings.inspector.timeout_minutes * 60),
+                    None,
                 )
                 .await
                 .map_err(Into::into),
@@ -514,6 +516,7 @@ pub(crate) async fn test_ai_provider(
                 "content": "Connection diagnostic. Reply with the single word OK. Do not use tools."
             })],
             std::time::Duration::from_secs(60),
+            None,
         )
         .await?;
     Ok("Cursor replied successfully using Auto. No project content was sent.".into())

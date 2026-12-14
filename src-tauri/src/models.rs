@@ -204,6 +204,8 @@ pub struct Settings {
     pub ai_provider: EndpointProvider,
     pub scan_interval_seconds: u64,
     #[serde(default)]
+    pub auto_check_for_updates: bool,
+    #[serde(default)]
     pub inspector: InspectorSettings,
     #[serde(default)]
     pub indexing: IndexSettings,
@@ -222,6 +224,7 @@ impl Default for Settings {
             ai_providers: vec![],
             ai_provider: EndpointProvider::Local,
             scan_interval_seconds: 60,
+            auto_check_for_updates: false,
             inspector: InspectorSettings::default(),
             indexing: IndexSettings::default(),
         }

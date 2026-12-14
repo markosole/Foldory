@@ -1,5 +1,6 @@
 use crate::{
     ai::{AiMode, AiRequest, AssistantCompletion},
+    ai_cli::ChatActivity,
     assistant_actions::{self, AccessMode, FileAction},
     assistant_sources::SourceMetadata,
     core::now,
@@ -72,6 +73,7 @@ struct ChatJob {
     project_id: Option<String>,
     reply_id: String,
     handle: JoinHandle<()>,
+    activity: Arc<ChatActivity>,
 }
 
 struct ChatRequest {
@@ -901,7 +903,13 @@ fn finish_completion(
     finish(core, chat_id, reply_id, response)
 }
 
-async fn run_request(request: ChatRequest, jobs: ChatJobs, core: Arc<Core>, app: AppHandle) {
+async fn run_request(
+    request: ChatRequest,
+    jobs: ChatJobs,
+    core: Arc<Core>,
+    app: AppHandle,
+    activity: Arc<ChatActivity>,
+) {
     let ChatRequest {
         chat_id,
         project_id,
@@ -928,7 +936,7 @@ async fn run_request(request: ChatRequest, jobs: ChatJobs, core: Arc<Core>, app:
     let response = match messages {
         Ok(messages) => {
             ai_request
-                .chat_with_actions(messages, project_id.is_some())
+                .chat_with_actions(messages, project_id.is_some(), &activity)
                 .await
         }
         Err(message) => Err(message),
@@ -1047,6 +1055,20 @@ pub async fn get_chat(
 }
 
 #[tauri::command]
+pub async fn get_chat_activity(
+    state: State<'_, NativeState>,
+    chat_id: String,
+    project_id: Option<String>,
+    reply_id: String,
+) -> Result<Option<String>> {
+    let active = state.chat_jobs.0.lock().map_err(error)?;
+    Ok(active
+        .get(&chat_id)
+        .filter(|job| job.project_id == project_id && job.reply_id == reply_id)
+        .and_then(|job| job.activity.text()))
+}
+
+#[tauri::command]
 pub async fn send_chat_message(
     state: State<'_, NativeState>,
     app: AppHandle,
@@ -1113,14 +1135,21 @@ pub async fn send_chat_message(
             scope_project_ids: scope_project_ids.unwrap_or_default(),
             ai_request,
         };
-        let handle =
-            tauri::async_runtime::spawn(run_request(request, jobs.clone(), worker_core, app));
+        let activity = Arc::new(ChatActivity::default());
+        let handle = tauri::async_runtime::spawn(run_request(
+            request,
+            jobs.clone(),
+            worker_core,
+            app,
+            activity.clone(),
+        ));
         active.insert(
             chat_id,
             ChatJob {
                 project_id,
                 reply_id,
                 handle,
+                activity,
             },
         );
         Ok(thread)

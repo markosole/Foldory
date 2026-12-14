@@ -8,6 +8,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Mutex as SyncMutex,
     time::Duration,
 };
 use tokio::{
@@ -23,6 +24,68 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 static CODEX_PROFILE: Mutex<()> = Mutex::const_new(());
 static CURSOR_PROFILE: Mutex<()> = Mutex::const_new(());
+
+const ACTIVITY_LIMIT: usize = 4096;
+const ACTION_FENCE: &str = "```project-actions";
+
+#[derive(Default)]
+pub(crate) struct ChatActivity(SyncMutex<ActivityText>);
+
+#[derive(Default)]
+struct ActivityText {
+    text: String,
+    fence_prefix: String,
+    inside_action: bool,
+}
+
+impl ChatActivity {
+    pub fn text(&self) -> Option<String> {
+        let activity = self.0.lock().ok()?;
+        let text = activity.text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    fn append(&self, delta: &str, new_section: bool) {
+        let Ok(mut activity) = self.0.lock() else {
+            return;
+        };
+        if new_section {
+            activity.inside_action = false;
+            activity.fence_prefix.clear();
+            let end = activity.text.trim_end().len();
+            activity.text.truncate(end);
+            if !activity.text.is_empty() {
+                activity.text.push_str("\n\n");
+            }
+        }
+        if activity.inside_action {
+            return;
+        }
+
+        // A provider can split the action fence across any two text deltas.
+        let mut text = std::mem::take(&mut activity.fence_prefix);
+        text.extend(
+            delta
+                .chars()
+                .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t')),
+        );
+        if let Some(start) = text.find(ACTION_FENCE) {
+            text.truncate(start);
+            activity.inside_action = true;
+        } else if let Some(length) = (1..ACTION_FENCE.len())
+            .rev()
+            .find(|&length| text.ends_with(&ACTION_FENCE[..length]))
+        {
+            activity.fence_prefix = text.split_off(text.len() - length);
+        }
+        activity.text.push_str(&text);
+        let mut start = activity.text.len().saturating_sub(ACTIVITY_LIMIT);
+        while !activity.text.is_char_boundary(start) {
+            start += 1;
+        }
+        activity.text.drain(..start);
+    }
+}
 
 pub(crate) fn request_prompt(messages: &[Value]) -> String {
     format!(
@@ -273,7 +336,12 @@ impl Target {
         tempfile::tempdir_in(work).map_err(io_error)
     }
 
-    pub async fn complete(&self, messages: Vec<Value>, duration: Duration) -> Result<String> {
+    pub async fn complete(
+        &self,
+        messages: Vec<Value>,
+        duration: Duration,
+        activity: Option<&ChatActivity>,
+    ) -> Result<String> {
         let prompt = request_prompt(&messages);
         let run = async {
             let _profile = self.lock_profile().await;
@@ -282,7 +350,11 @@ impl Target {
                 Provider::Codex => {
                     let mut codex = Codex::start(self, workspace.path()).await?;
                     let result = match codex.signed_in().await {
-                        Ok(true) => codex.complete(self.model.as_deref(), &prompt).await,
+                        Ok(true) => {
+                            codex
+                                .complete(self.model.as_deref(), &prompt, activity)
+                                .await
+                        }
                         Ok(false) => {
                             Err("Sign in to ChatGPT Codex in Settings → AI connection.".into())
                         }
@@ -291,7 +363,10 @@ impl Target {
                     codex.close().await;
                     result
                 }
-                Provider::Cursor => self.cursor_complete(workspace.path(), &prompt).await,
+                Provider::Cursor => {
+                    self.cursor_complete(workspace.path(), &prompt, activity)
+                        .await
+                }
                 _ => Err("This provider does not support in-app requests.".into()),
             }
         };
@@ -309,7 +384,12 @@ impl Target {
         Ok(status["isAuthenticated"] == true && status["hasRefreshToken"] == true)
     }
 
-    async fn cursor_complete(&self, session: &Path, prompt: &str) -> Result<String> {
+    async fn cursor_complete(
+        &self,
+        session: &Path,
+        prompt: &str,
+        activity: Option<&ChatActivity>,
+    ) -> Result<String> {
         let cwd = self.dir.join("workspace");
         fs::create_dir_all(cwd.join(".cursor")).map_err(io_error)?;
         if !self.cursor_signed_in(&cwd).await? {
@@ -337,27 +417,79 @@ impl Target {
             cursor_sandbox_mode(),
             "--trust",
             "--output-format",
-            "json",
+            if activity.is_some() {
+                "stream-json"
+            } else {
+                "json"
+            },
         ]);
         command.arg(format!(
             "--model={}",
             self.model.as_deref().unwrap_or("auto")
         ));
-        let output = capture_output(command, Some(prompt)).await?;
-        if !output.success {
-            return Err(cursor_failure(&output.stdout, &output.stderr));
+        let (output, response) = if let Some(activity) = activity {
+            command.arg("--stream-partial-output");
+            let mut response = None;
+            let output = capture_output_with_lines(
+                command,
+                Some(prompt),
+                Some(&mut |line| {
+                    if let Some(result) = cursor_event(line, activity) {
+                        response = Some(result);
+                    }
+                }),
+            )
+            .await?;
+            (output, response)
+        } else {
+            let output = capture_output(command, Some(prompt)).await?;
+            let response = serde_json::from_slice(&output.stdout).ok();
+            (output, response)
+        };
+        if !output.success
+            || response.as_ref().is_some_and(|result| {
+                result["is_error"] == true
+                    || result["type"] == "error"
+                    || result["subtype"] == "error"
+            })
+        {
+            return Err(cursor_failure(
+                &response.unwrap_or(Value::Null),
+                &output.stderr,
+            ));
         }
-        let response: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_| "Cursor CLI returned an unreadable response.")?;
-        if response["is_error"] == true {
-            return Err(cursor_failure(&output.stdout, &output.stderr));
-        }
+        let response = response.ok_or("Cursor CLI returned an unreadable response.")?;
         response["result"]
             .as_str()
             .filter(|text| !text.trim().is_empty())
             .map(str::to_owned)
             .ok_or_else(|| "Cursor returned no final text.".into())
     }
+}
+
+fn cursor_event(line: &[u8], activity: &ChatActivity) -> Option<Value> {
+    let event: Value = serde_json::from_slice(line).ok()?;
+    match event["type"].as_str() {
+        Some("result" | "error") => return Some(event),
+        None if event.get("result").is_some() || event.get("error").is_some() => {
+            return Some(event)
+        }
+        // Timestamped assistant events without a model call ID are text deltas.
+        // Cursor also sends buffered copies around tool calls and at completion.
+        Some("assistant")
+            if event["timestamp_ms"].is_number() && event["model_call_id"].is_null() =>
+        {
+            if let Some(parts) = event.pointer("/message/content").and_then(Value::as_array) {
+                for part in parts.iter().filter(|part| part["type"] == "text") {
+                    if let Some(delta) = part["text"].as_str() {
+                        activity.append(delta, false);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 fn cursor_sandbox_mode() -> &'static str {
@@ -370,8 +502,7 @@ fn cursor_sandbox_mode() -> &'static str {
     }
 }
 
-fn cursor_failure(stdout: &[u8], stderr: &[u8]) -> String {
-    let response = serde_json::from_slice::<Value>(stdout).unwrap_or(Value::Null);
+fn cursor_failure(response: &Value, stderr: &[u8]) -> String {
     let stderr = String::from_utf8_lossy(stderr);
     let detail = response
         .pointer("/error/message")
@@ -450,7 +581,17 @@ struct CliOutput {
     stderr: Vec<u8>,
 }
 
-async fn capture_output(mut command: Command, input: Option<&str>) -> Result<CliOutput> {
+async fn capture_output(command: Command, input: Option<&str>) -> Result<CliOutput> {
+    capture_output_with_lines(command, input, None).await
+}
+
+type LineHandler<'a> = dyn FnMut(&[u8]) + Send + 'a;
+
+async fn capture_output_with_lines(
+    mut command: Command,
+    input: Option<&str>,
+    on_line: Option<&mut LineHandler<'_>>,
+) -> Result<CliOutput> {
     command
         .kill_on_drop(true)
         .stdin(if input.is_some() {
@@ -462,11 +603,10 @@ async fn capture_output(mut command: Command, input: Option<&str>) -> Result<Cli
         .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(io_error)?;
     let stdin = child.stdin.take();
-    let mut stdout = child
+    let stdout = child
         .stdout
         .take()
-        .ok_or("Could not read provider output.")?
-        .take(MAX_OUTPUT + 1);
+        .ok_or("Could not read provider output.")?;
     let mut output = Vec::new();
     let mut stderr = child
         .stderr
@@ -496,11 +636,33 @@ async fn capture_output(mut command: Command, input: Option<&str>) -> Result<Cli
         Ok(())
     };
     let receive = async {
-        stdout.read_to_end(&mut output).await?;
-        if output.len() as u64 > MAX_OUTPUT {
-            return Err(std::io::Error::other(
-                "Provider output exceeded the 2 MiB response limit.",
-            ));
+        let check_size = |size| {
+            if size > MAX_OUTPUT {
+                Err(std::io::Error::other(
+                    "Provider output exceeded the 2 MiB response limit.",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(on_line) = on_line {
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                let size = (&mut reader)
+                    .take(MAX_OUTPUT + 1)
+                    .read_until(b'\n', &mut line)
+                    .await?;
+                if size == 0 {
+                    break;
+                }
+                check_size(size as u64)?;
+                on_line(&line);
+                line.clear();
+            }
+        } else {
+            stdout.take(MAX_OUTPUT + 1).read_to_end(&mut output).await?;
+            check_size(output.len() as u64)?;
         }
         Ok(())
     };
@@ -670,7 +832,12 @@ impl Codex {
         Ok(models)
     }
 
-    async fn complete(&mut self, model: Option<&str>, prompt: &str) -> Result<String> {
+    async fn complete(
+        &mut self,
+        model: Option<&str>,
+        prompt: &str,
+        activity: Option<&ChatActivity>,
+    ) -> Result<String> {
         let thread = self.call("thread/start", json!({
             "model": model, "modelProvider": "openai", "ephemeral": true,
             "sandbox": "read-only", "approvalPolicy": "never",
@@ -688,9 +855,13 @@ impl Codex {
             .and_then(Value::as_str)
             .ok_or("Codex did not start a response.")?;
         let mut answer = None;
+        let mut last_section = None;
         loop {
             let event = self.next().await?;
             let params = &event["params"];
+            if let Some(activity) = activity {
+                codex_activity(&event, turn_id, activity, &mut last_section);
+            }
             match event["method"].as_str() {
                 Some("item/completed") if params["turnId"] == turn_id => {
                     let item = &params["item"];
@@ -713,6 +884,34 @@ impl Codex {
             }
         }
     }
+}
+
+fn codex_activity(
+    event: &Value,
+    turn_id: &str,
+    activity: &ChatActivity,
+    last_section: &mut Option<(String, Option<u64>)>,
+) {
+    let params = &event["params"];
+    if params["turnId"] != turn_id
+        || !matches!(
+            event["method"].as_str(),
+            Some("item/agentMessage/delta" | "item/reasoning/summaryTextDelta")
+        )
+    {
+        return;
+    }
+    let (Some(item), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) else {
+        return;
+    };
+    let index = params["summaryIndex"].as_u64();
+    let new_section = last_section
+        .as_ref()
+        .is_none_or(|(last_item, last_index)| last_item != item || *last_index != index);
+    if new_section {
+        *last_section = Some((item.to_owned(), index));
+    }
+    activity.append(delta, new_section);
 }
 
 fn cursor_models(output: &str) -> Vec<AiModel> {
@@ -900,26 +1099,121 @@ mod tests {
 
     #[test]
     fn cursor_failures_explain_platform_auth_model_and_usage_without_exposing_tokens() {
-        let error = cursor_failure(b"", b"Error: Sandbox mode is enabled but not available on this system. Sandbox requires macOS or Linux.");
+        let error = cursor_failure(&Value::Null, b"Error: Sandbox mode is enabled but not available on this system. Sandbox requires macOS or Linux.");
         assert!(error.contains("allowlist mode"));
         assert!(error.contains("macOS or Linux"));
-        let error = cursor_failure(b"", b"Unauthorized. Authorization: Bearer private-value\nrefresh_token=private-refresh-value");
+        let error = cursor_failure(&Value::Null, b"Unauthorized. Authorization: Bearer private-value\nrefresh_token=private-refresh-value");
         assert!(error.contains("Sign in again"));
         assert!(!error.contains("private-value"));
         assert!(!error.contains("private-refresh-value"));
         assert!(error.contains("[redacted]"));
         let error = cursor_failure(
-            br#"{"is_error":true,"result":"Invalid model: unavailable-model"}"#,
+            &json!({"is_error":true,"result":"Invalid model: unavailable-model"}),
             b"",
         );
         assert!(error.contains("step 1"));
         assert!(error.contains("Auto (recommended)"));
-        assert!(cursor_failure(b"", b"Quota exceeded").contains("usage allowance"));
+        assert!(cursor_failure(&Value::Null, b"Quota exceeded").contains("usage allowance"));
         assert!(
-            cursor_failure(b"", b"Headless mode is disabled by your team")
+            cursor_failure(&Value::Null, b"Headless mode is disabled by your team")
                 .contains("administrator")
         );
-        assert!(cursor_failure(b"", &vec![b'x'; 30_000]).len() < 2400);
+        assert!(cursor_failure(&Value::Null, &vec![b'x'; 30_000]).len() < 2400);
+    }
+
+    #[test]
+    fn cursor_previews_text_deltas_and_keeps_the_canonical_result() {
+        let activity = ChatActivity::default();
+        let delta = |text| json!({"type":"assistant","timestamp_ms":1,"message":{"content":[{"type":"text","text":text}]}});
+        assert!(cursor_event(
+            br#"{"type":"user","message":{"content":[{"type":"text","text":"input"}]}}"#,
+            &activity
+        )
+        .is_none());
+        assert!(cursor_event(
+            br#"{"type":"thinking","subtype":"delta","text":"raw thought"}"#,
+            &activity
+        )
+        .is_none());
+        assert_eq!(activity.text(), None);
+        cursor_event(delta("Preparing").to_string().as_bytes(), &activity);
+        assert_eq!(activity.text().as_deref(), Some("Preparing"));
+        cursor_event(delta(" a reply.").to_string().as_bytes(), &activity);
+
+        let mut buffered_copy = delta("Preparing a reply.");
+        buffered_copy["model_call_id"] = json!("call");
+        cursor_event(buffered_copy.to_string().as_bytes(), &activity);
+        buffered_copy
+            .as_object_mut()
+            .unwrap()
+            .remove("timestamp_ms");
+        cursor_event(buffered_copy.to_string().as_bytes(), &activity);
+        let result = cursor_event(
+            br#"{"type":"result","subtype":"success","result":"Canonical answer"}"#,
+            &activity,
+        )
+        .unwrap();
+        assert_eq!(result["result"], "Canonical answer");
+        assert_eq!(activity.text().as_deref(), Some("Preparing a reply."));
+    }
+
+    #[test]
+    fn activity_is_bounded_and_hides_split_file_action_payloads() {
+        let activity = ChatActivity::default();
+        activity.append("Summarizing\n```pro", false);
+        assert_eq!(activity.text().as_deref(), Some("Summarizing"));
+        activity.append("ject-actions\nfile payload", false);
+        activity.append(" still hidden", false);
+        assert_eq!(activity.text().as_deref(), Some("Summarizing"));
+        activity.append("Next item", true);
+        assert_eq!(activity.text().as_deref(), Some("Summarizing\n\nNext item"));
+        activity.append(&"📝".repeat(ACTIVITY_LIMIT), true);
+        activity.append("!", false);
+        let text = activity.text().unwrap();
+        assert!(text.len() <= ACTIVITY_LIMIT);
+        assert!(text.ends_with("📝!"));
+    }
+
+    #[test]
+    fn codex_activity_uses_only_message_and_summary_deltas_from_the_active_turn() {
+        let activity = ChatActivity::default();
+        let mut section = None;
+        let mut publish = |method, turn, item, index: Option<u64>, delta| {
+            let event = json!({
+                "method": method,
+                "params": {"turnId": turn, "itemId": item, "summaryIndex": index, "delta": delta}
+            });
+            codex_activity(&event, "current", &activity, &mut section);
+        };
+        publish("item/reasoning/textDelta", "current", "r", None, "raw");
+        publish("item/agentMessage/delta", "other", "a", None, "other turn");
+        assert_eq!(activity.text(), None);
+        publish(
+            "item/reasoning/summaryTextDelta",
+            "current",
+            "r",
+            Some(0),
+            "First",
+        );
+        publish(
+            "item/reasoning/summaryTextDelta",
+            "current",
+            "r",
+            Some(0),
+            " summary",
+        );
+        publish(
+            "item/reasoning/summaryTextDelta",
+            "current",
+            "r",
+            Some(1),
+            "Second summary",
+        );
+        publish("item/agentMessage/delta", "current", "a", None, "Answer");
+        assert_eq!(
+            activity.text().as_deref(),
+            Some("First summary\n\nSecond summary\n\nAnswer")
+        );
     }
 
     #[tokio::test]

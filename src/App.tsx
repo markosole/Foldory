@@ -64,6 +64,7 @@ import ContextMenus from "./components/ContextMenus";
 import PanelResizeHandle, {
   usePanelWidth,
 } from "./components/PanelResizeHandle";
+import UpdateDialog from "./components/UpdateDialog";
 import { useAppDialog } from "./components/AppDialog";
 import {
   fileWindows,
@@ -151,6 +152,7 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [create, setCreate] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
   const [editing, setEditing] = useState<Project | null>(null);
   const [renaming, setRenaming] = useState<Project | null>(null);
   const [contextAnchor, setContextAnchor] = useState<ProjectMenuAnchor | null>(
@@ -276,6 +278,16 @@ export default function App() {
         if (disposed) return;
         setData(next);
         if (next.settings.onboardingCompleted === false) setOnboarding(true);
+        if (desktop && next.settings.autoCheckForUpdates) {
+          void api
+            .checkForUpdate()
+            .then((version) => {
+              if (!disposed) setAvailableUpdate(version);
+            })
+            .catch(() => {
+              // An offline or unavailable download site should not interrupt startup.
+            });
+        }
       })
       .catch((error) => {
         if (!disposed) setError(messageOf(error));
@@ -1427,6 +1439,12 @@ export default function App() {
           </Suspense>
         )}
       </main>
+      {availableUpdate && !onboarding && (
+        <UpdateDialog
+          version={availableUpdate}
+          onClose={() => setAvailableUpdate(null)}
+        />
+      )}
       {onboarding && (
         <Suspense fallback={null}>
           <Onboarding

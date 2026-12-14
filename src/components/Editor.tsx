@@ -65,7 +65,7 @@ function SvgPreview({ path, content }: { path: string; content: string }) {
   );
   const [failedUrl, setFailedUrl] = useState("");
   return (
-    <div className="image-preview-surface svg-preview">
+    <div className="media-preview-surface svg-preview">
       {url && url !== failedUrl ? (
         <img
           src={url}
@@ -716,20 +716,27 @@ export default function Editor({
       </div>
     );
 
-  const preview = isMarkdown ? (
+  const markdown = isMarkdown ? (
+    <Markdown
+      file={previewFile}
+      content={
+        activeContent ||
+        "*This document is empty. Switch to Edit to start writing.*"
+      }
+    />
+  ) : null;
+  const preview = markdown ? (
     <div
-      className={`preview-pane file-preview${windowView ? "" : ` preview-${previewLayout}`}`}
+      className={`preview-pane file-preview preview-${previewLayout}${windowView ? " detached-preview detached-markdown-preview" : ""}`}
       ref={previewScroll}
       tabIndex={0}
       aria-label="File preview"
     >
-      <Markdown
-        file={previewFile}
-        content={
-          activeContent ||
-          "*This document is empty. Switch to Edit to start writing.*"
-        }
-      />
+      {windowView ? (
+        <div className="detached-preview-area">{markdown}</div>
+      ) : (
+        markdown
+      )}
     </div>
   ) : isHtml ? (
     <Suspense
@@ -741,6 +748,12 @@ export default function Editor({
         content={activeContent}
         {...{ projectId, path, refreshVersion }}
         scale={windowView?.scale}
+        boxedWidth={
+          windowView && previewLayout === "boxed"
+            ? config.previewWidth
+            : undefined
+        }
+        padding={windowView ? config.fullWidthPadding : undefined}
         onZoomKey={windowView?.onZoomKey}
         onZoomWheel={windowView?.onZoomWheel}
       />
@@ -1008,7 +1021,7 @@ export default function Editor({
         )}
         {mode !== "edit" &&
           preview &&
-          (windowView ? (
+          (windowView && isSvg ? (
             <div className={`detached-preview preview-${previewLayout}`}>
               <div className="detached-preview-area">{preview}</div>
             </div>

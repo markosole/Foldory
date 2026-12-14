@@ -894,6 +894,18 @@
   color: #a9cbbd;
 }
 
+.chat-activity {
+  max-block-size: 7em;
+  overflow: hidden;
+  margin: 4px 0 0 24px;
+  padding-block-start: 0.6em;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  mask-image: linear-gradient(to bottom, transparent, black 1.2em);
+}
+
 .chat-message-status.failed,
 .chat-composer-error {
   color: #efb4a7;

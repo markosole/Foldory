@@ -888,14 +888,8 @@ impl Core {
         use base64::Engine;
         const LIMIT: u64 = 32 * 1024 * 1024;
         let target = self.validated_path(project_id, path)?;
-        let extension = target
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !["png", "jpg", "jpeg"].contains(&extension.as_str()) {
-            return Err("Image previews support PNG and JPEG files.".into());
-        }
+        let mime =
+            image_mime(&path_extension(&target)).ok_or("Unsupported image preview format.")?;
         let meta = fs::metadata(&target).map_err(err)?;
         if !meta.is_file() || meta.len() > LIMIT {
             return Err(
@@ -911,13 +905,14 @@ impl Core {
         if bytes.len() > LIMIT as usize {
             return Err("Image grew beyond the 32 MiB preview limit.".into());
         }
-        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "image/png"
-        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-            "image/jpeg"
-        } else {
-            return Err("This file does not contain a PNG or JPEG image.".into());
+        let valid = match mime {
+            "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+            _ => !bytes.is_empty(),
         };
+        if !valid {
+            return Err("The file does not contain an image of the expected format.".into());
+        }
         Ok(format!(
             "data:{mime};base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -953,6 +948,33 @@ impl Core {
             "data:{mime};base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
         ))
+    }
+
+    pub fn playable_media_path(&self, project_id: &str, path: &str) -> Result<PathBuf> {
+        let target = self.validated_path(project_id, path)?;
+        if !target.is_file()
+            || !matches!(
+                path_extension(&target).as_str(),
+                "webm"
+                    | "mp4"
+                    | "m4v"
+                    | "mov"
+                    | "ogv"
+                    | "mkv"
+                    | "mp3"
+                    | "wav"
+                    | "ogg"
+                    | "oga"
+                    | "opus"
+                    | "m4a"
+                    | "aac"
+                    | "flac"
+                    | "weba"
+            )
+        {
+            return Err("Select a supported audio or video file.".into());
+        }
+        Ok(target)
     }
 
     pub fn read_file(&self, project_id: &str, path: &str) -> Result<FileDocument> {
@@ -1620,6 +1642,7 @@ mod tests {
         let root = Path::new(&project.path);
         fs::write(root.join("small.PNG"), b"\x89PNG\r\n\x1a\nexample").unwrap();
         fs::write(root.join("small.jpeg"), [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        fs::write(root.join("small.webp"), b"RIFF\x00\x00\x00\x00WEBP").unwrap();
         assert!(core
             .read_image(&project.id, "small.PNG")
             .unwrap()
@@ -1628,6 +1651,10 @@ mod tests {
             .read_image(&project.id, "small.jpeg")
             .unwrap()
             .starts_with("data:image/jpeg;base64,"));
+        assert!(core
+            .read_image(&project.id, "small.webp")
+            .unwrap()
+            .starts_with("data:image/webp;base64,"));
         fs::write(root.join("invalid.png"), "This is text").unwrap();
         assert!(core.read_image(&project.id, "invalid.png").is_err());
         assert!(core.read_image(&project.id, "../outside.png").is_err());
@@ -1640,6 +1667,24 @@ mod tests {
             .read_image(&project.id, "large.png")
             .unwrap_err()
             .contains("32 MiB"));
+    }
+    #[test]
+    fn media_playback_only_opens_supported_project_files() {
+        let (directory, core, _, project) = fixture();
+        let root = Path::new(&project.path);
+        fs::write(root.join("sample.WEBM"), "media").unwrap();
+        fs::write(root.join("sample.wav"), "audio").unwrap();
+        fs::write(directory.path().join("outside.mp4"), "outside the project").unwrap();
+        fs::create_dir(root.join("directory.mp4")).unwrap();
+        for path in ["sample.WEBM", "sample.wav"] {
+            assert_eq!(
+                core.playable_media_path(&project.id, path).unwrap(),
+                root.join(path).canonicalize().unwrap()
+            );
+        }
+        for path in ["PROJECT.md", "directory.mp4", "../outside.mp4"] {
+            assert!(core.playable_media_path(&project.id, path).is_err());
+        }
     }
     #[test]
     fn file_preferences_migrate_validate_and_survive_restart() {

@@ -261,6 +261,8 @@ export default function HtmlPreview({
   path,
   refreshVersion,
   scale,
+  boxedWidth,
+  padding = 0,
   onZoomKey,
   onZoomWheel,
 }: {
@@ -269,6 +271,8 @@ export default function HtmlPreview({
   path: string;
   refreshVersion: number;
   scale?: number;
+  boxedWidth?: number;
+  padding?: number;
   onZoomKey?: (event: KeyboardEvent) => void;
   onZoomWheel?: (event: WheelEvent) => void;
 }) {
@@ -278,14 +282,20 @@ export default function HtmlPreview({
   const [assetRefresh, setAssetRefresh] = useState(0);
   const [frameDocument, setFrameDocument] = useState<Document | null>(null);
   useLayoutEffect(() => {
-    if (frameDocument && scale !== undefined) {
-      frameDocument.documentElement.style.setProperty(
-        "zoom",
-        String(scale),
-        "important",
-      );
-    }
-  }, [frameDocument, scale]);
+    if (!frameDocument || scale === undefined) return;
+    const root = frameDocument.documentElement.style;
+    root.setProperty("zoom", String(scale), "important");
+    // Keep the frame at full pane width so its scrollbar stays at the edge.
+    // Offset the page inside the frame in unzoomed units.
+    root.setProperty("box-sizing", "border-box", "important");
+    root.setProperty(
+      "padding-inline",
+      boxedWidth === undefined
+        ? `${padding / scale}px`
+        : `max(clamp(${12 / scale}px, 3vw, ${36 / scale}px), calc((100% - ${boxedWidth / scale}px) / 2))`,
+      "important",
+    );
+  }, [frameDocument, scale, boxedWidth, padding]);
   useEffect(() => {
     if (!frameDocument || !onZoomKey || !onZoomWheel) return;
     frameDocument.addEventListener("keydown", onZoomKey, true);

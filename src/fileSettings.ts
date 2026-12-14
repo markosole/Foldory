@@ -78,5 +78,3 @@ export function clearChangedFileViews(
     // Saving file defaults still works when local session storage is disabled.
   }
 }
-
-export const isPreviewImage = (path: string) => /\.(png|jpe?g)$/i.test(path);

@@ -12,10 +12,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+semver = "1"
 jsonc-parser = { version = "0.34", features = ["serde"] }
 rusqlite = { version = "0.40.2", features = ["backup", "bundled", "functions"] }
 uuid = { version = "1", features = ["v4"] }
@@ -27,7 +28,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 keyring = { version = "3", features = ["windows-native"] }
 url = "2"
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "macros", "process", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "sync", "time"] }
 calamine = "0.38"
 csv = "1.4"
 roxmltree = "0.21"

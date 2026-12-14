@@ -129,6 +129,34 @@ Publish only the final executable or installer, never the full `target` director
 Record the SHA-256 hashes and confirm that a downloaded copy of each published
 artifact has the same hash before linking it publicly.
 
+### Publish update information
+
+Upload the Windows installer first, then upload `version.json` to
+`https://foldory.reflect.ba/version/version.json`. Use the version embedded in the
+installer and the path you gave its file on the website.
+
+```json
+{
+  "version": "1.2.2",
+  "installerPath": "/Foldory_1.2.2_x64-setup.exe"
+}
+```
+
+`version` is a string in `x.x.x` format. `installerPath` can be a root-relative
+path, a path relative to `version.json`, or a full HTTPS URL on
+`foldory.reflect.ba`. Publish only after the installer URL serves the final file.
+Users who enable **Settings → General → Automatically check for updates**
+receive a prompt on startup when the published version is newer. They can then
+download the installer to Downloads and choose when to run it.
+
+Run the live check below to verify the published manifest and download its
+installer to a temporary folder. The check allows you to test the hosted files
+without launching the installer.
+
+```powershell
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib updates::tests::live_manifest_and_installer -- --ignored --nocapture
+```
+
 ## Tech stack
 
 - [Tauri 2](https://tauri.app/) and Rust for the native application layer

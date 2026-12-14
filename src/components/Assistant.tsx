@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -42,6 +43,7 @@ import { useModelChoice } from "../ai";
 import type {
   AssistantSource,
   ChatMessage,
+  ChatSummary,
   FileEntry,
   Project,
   Settings,
@@ -1080,12 +1082,93 @@ function Composer({
   );
 }
 
-function MessageContent({ message }: { message: ChatMessage }) {
+function PendingChatActivity({
+  chatId,
+  projectId,
+  replyId,
+  transcript,
+}: {
+  chatId: string;
+  projectId: string | null;
+  replyId: string;
+  transcript: RefObject<HTMLDivElement | null>;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const preview = useRef<HTMLDivElement>(null);
+  const followTranscript = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function update() {
+      try {
+        const latest = await api.getChatActivity(chatId, projectId, replyId);
+        if (active) {
+          const viewport = transcript.current;
+          followTranscript.current =
+            !!viewport &&
+            viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <
+              2;
+          setText(latest);
+        }
+      } catch {
+        if (active) setText(null);
+      } finally {
+        if (active) timer = setTimeout(update, 200);
+      }
+    }
+    void update();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [chatId, projectId, replyId, transcript]);
+
+  useLayoutEffect(() => {
+    const element = preview.current;
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+    const viewport = transcript.current;
+    if (viewport && followTranscript.current) {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
+  }, [text, transcript]);
+
+  return text ? (
+    <div
+      className="chat-activity"
+      role="region"
+      aria-label="Live assistant output"
+      ref={preview}
+    >
+      {text}
+    </div>
+  ) : null;
+}
+
+function MessageContent({
+  message,
+  chat,
+  transcript,
+}: {
+  message: ChatMessage;
+  chat: ChatSummary;
+  transcript: RefObject<HTMLDivElement | null>;
+}) {
   if (message.status === "pending") {
     return (
-      <p className="chat-message-status" role="status">
-        <LoaderCircle size={16} className="spin" /> Waiting for the AI response…
-      </p>
+      <>
+        <p className="chat-message-status" role="status">
+          <LoaderCircle size={16} className="spin" /> Waiting for the AI
+          response…
+        </p>
+        <PendingChatActivity
+          chatId={chat.id}
+          projectId={chat.projectId}
+          replyId={message.id}
+          transcript={transcript}
+        />
+      </>
     );
   }
   if (message.status === "stopped") {
@@ -1551,7 +1634,11 @@ export default function Assistant({
                     </button>
                   </div>
                 </header>
-                <MessageContent message={message} />
+                <MessageContent
+                  message={message}
+                  chat={thread.chat}
+                  transcript={viewport}
+                />
                 {projectId &&
                   message.actions?.map((action) => (
                     <AssistantFileAction

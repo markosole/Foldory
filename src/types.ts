@@ -138,6 +138,7 @@ export interface Settings {
   aiProviders?: AiEndpointSettings[];
   aiProvider?: EndpointProvider;
   scanIntervalSeconds: number;
+  autoCheckForUpdates?: boolean;
   inspector?: InspectorSettings;
 }
 export interface IndexStatus {

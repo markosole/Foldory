@@ -42,9 +42,10 @@ import { useChatScope } from "../useChatScope";
 import { useStoredBoolean } from "../useStoredState";
 import { useWorkspaceSession } from "../useWorkspaceSession";
 import { useStoredScroll } from "../useStoredScroll";
-import { fileSettings, isPreviewImage } from "../fileSettings";
+import { fileSettings } from "../fileSettings";
+import { mediaKind } from "../fileTypes";
 import { clearFileZoom } from "../useFileZoom";
-import ImagePreview from "./ImagePreview";
+import MediaPreview from "./MediaPreview";
 import FileTypeIcon from "./FileTypeIcon";
 import { PinnedFileIcon, WindowFileIcon } from "./FileActionIcons";
 import { fileWindows, type FileViewOptions } from "../fileWindows";
@@ -153,6 +154,7 @@ export default function Workspace({
       run: () => setPinnedFile(path),
     };
   }
+  const activeMediaKind = mediaKind(file);
   const setTab = (tab: typeof workspaceSession.tab) =>
     setWorkspaceSession((current) => ({ ...current, tab }));
   const setDirectory = (next: import("react").SetStateAction<string>) =>
@@ -1283,11 +1285,13 @@ export default function Workspace({
                   }
                 >
                   {file ? (
-                    isPreviewImage(file) ? (
-                      <ImagePreview
+                    activeMediaKind ? (
+                      <MediaPreview
                         key={`${project.id}:${file}`}
                         projectId={project.id}
                         path={file}
+                        kind={activeMediaKind}
+                        onError={onError}
                         refreshVersion={
                           refreshVersion +
                           (assistantFileVersions[file.toLowerCase()] ?? 0)
@@ -1344,8 +1348,8 @@ export default function Workspace({
                       <FolderOpen size={38} />
                       <h2>Your project, within reach</h2>
                       <p>
-                        Open a file to edit its source or preview documents and
-                        images.
+                        Open a file to edit its source or preview documents,
+                        images, audio, and video.
                       </p>
                       <span className="muted">
                         Browse folders on the left to get started.

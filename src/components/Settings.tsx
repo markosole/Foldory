@@ -1054,6 +1054,25 @@ export default function Settings({
                   30–3600 seconds.
                 </span>
               </label>
+              <label className="file-preference-check settings-update-check">
+                <input
+                  type="checkbox"
+                  checked={config.autoCheckForUpdates ?? false}
+                  disabled={busy}
+                  onChange={(event) =>
+                    setConfig({
+                      ...config,
+                      autoCheckForUpdates: event.target.checked,
+                    })
+                  }
+                />
+                <span>
+                  Automatically check for updates
+                  <small>
+                    Check the Foldory download site when the app starts.
+                  </small>
+                </span>
+              </label>
               <button className="button primary" disabled={busy}>
                 <Save size={15} />
                 Save preferences
